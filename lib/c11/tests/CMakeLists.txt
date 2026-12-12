@@ -5,6 +5,12 @@ set_target_properties(thrift_c11_runtime_test PROPERTIES C_STANDARD 11 C_STANDAR
 thrift_c11_warnings(thrift_c11_runtime_test)
 add_test(NAME thrift_c11_runtime COMMAND thrift_c11_runtime_test)
 
+add_executable(thrift_c11_framed_test test_framed.c)
+target_link_libraries(thrift_c11_framed_test PRIVATE thrift_c11)
+set_target_properties(thrift_c11_framed_test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+thrift_c11_warnings(thrift_c11_framed_test)
+add_test(NAME thrift_c11_framed COMMAND thrift_c11_framed_test)
+
 if(THRIFT_C11_COMPILER)
     set(c11_compiler "${THRIFT_C11_COMPILER}")
 elseif(TARGET thrift-compiler AND NOT CMAKE_CROSSCOMPILING)
@@ -60,6 +66,16 @@ if(c11_compiler)
     endif()
     thrift_c11_warnings(thrift_c11_codec)
     add_test(NAME thrift_c11_codec_help COMMAND thrift_c11_codec --help)
+    add_executable(thrift_c11_framed_rpc_test test_framed_rpc.c)
+    target_link_libraries(thrift_c11_framed_rpc_test PRIVATE thrift_c11_test_types)
+    set_target_properties(thrift_c11_framed_rpc_test PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+    thrift_c11_warnings(thrift_c11_framed_rpc_test)
+    if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../py/src/__init__.py")
+        add_test(NAME thrift_c11_framed_rpc COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_framed_rpc.py" "$<TARGET_FILE:thrift_c11_framed_rpc_test>")
+        set_tests_properties(thrift_c11_framed_rpc PROPERTIES TIMEOUT 60)
+    endif()
     if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING AND
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../py/src/__init__.py")
         add_test(NAME thrift_c11_python_interop COMMAND "${Python3_EXECUTABLE}"

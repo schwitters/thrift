@@ -27,6 +27,8 @@ add_library(thrift_c11 STATIC src/thrift/c11/thrift.c
     src/thrift/c11/protocol/thrift_compact_protocol.c
     src/thrift/c11/protocol/thrift_multiplexed_protocol.c
     src/thrift/c11/transport/thrift_memory_buffer.c
+    src/thrift/c11/transport/thrift_buffer.c
+    src/thrift/c11/transport/thrift_framed_transport.c
     src/thrift/c11/processor/thrift_dispatch_processor.c
     src/thrift/c11/processor/thrift_multiplexed_processor.c
     src/thrift/c11/server/thrift_simple_server.c)
@@ -170,10 +172,6 @@ function(thrift_c11_add_generated target)
     set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
     thrift_c11_warnings(${target})
 endfunction()
-if(THRIFT_C11_TLS OR THRIFT_C11_ZSTD OR THRIFT_C11_HTTP_CLIENT OR THRIFT_C11_HTTP_SERVER OR
-   THRIFT_C11_WEBSOCKET_CLIENT OR THRIFT_C11_WEBSOCKET_SERVER)
-    target_sources(thrift_c11 PRIVATE src/thrift/c11/transport/thrift_buffer.c)
-endif()
 if(THRIFT_C11_TLS)
     target_sources(thrift_c11 PRIVATE src/thrift/c11/transport/thrift_tls_socket.c
         src/thrift/c11/transport/thrift_tls_client.c

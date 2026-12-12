@@ -21,7 +21,7 @@ src/thrift/c11/
   processor/                       RPC dispatch and multiplexed service routing
   protocol/                        Binary, Compact, Multiplexed, shared limits
   server/                          synchronous TCP helper, TLS reactor, CivetWeb HTTP/WebSocket
-  transport/                       memory, TCP/TLS, Unix sockets, Zstandard, HTTP, WebSocket
+  transport/                       memory, TCP/TLS, Unix sockets, framing, Zstandard, HTTP, WebSocket
     thrift_socket_posix.c          Linux implementation
     thrift_socket_windows.c        Windows implementation
 ```
@@ -47,6 +47,8 @@ platform handles. Each Windows socket owns a Winsock initialization reference.
   explicit service registration and optional default-service routing.
 - Fixed-capacity memory transport, blocking IPv4/IPv6 TCP, per-read/write timeouts
   and a synchronous server helper for either serialization protocol.
+- Framed transport (TFramedTransport wire format) for any byte transport, plus a
+  framed variant of the synchronous server helper.
 - POSIX-only filesystem Unix-domain stream sockets using the same transport and
   synchronous server APIs; no Windows implementation.
 - Optional Zstandard transport, libcurl HTTP/HTTPS client and CivetWeb HTTP
@@ -57,10 +59,10 @@ platform handles. Each Windows socket owns a Winsock initialization reference.
   bounded worker pool, plus a synchronous framed adapter for generated clients.
 - CMake installation and the exported `thrift::c11` target.
 
-Binary and Compact support optional multiplexing over TCP, framed TLS, Unix sockets, HTTP or WebSocket. Zstandard
+Binary and Compact support optional multiplexing over TCP, framed TCP, framed TLS, Unix sockets, HTTP or WebSocket. Zstandard
 wraps a byte transport and uses standard independent frames. JSON/Header
-protocols and unversioned Binary messages are not implemented. Framing is
-currently provided by the TLS server/client adapter. The HTTP client supports HTTPS
+protocols and unversioned Binary messages are not implemented. The framed
+transport wraps TCP or Unix sockets; TLS has its own framing adapter. The HTTP client supports HTTPS
 through libcurl; the HTTP server can sit behind a TLS reverse proxy. It is not
 yet feature-equivalent to `lib/c_glib`.
 Application exceptions map to `THRIFT_REMOTE`; their textual details are not
@@ -617,6 +619,54 @@ The implementation stays in `thrift_socket_posix.c`; the Unix-specific header is
 only installed on POSIX. There are no Windows implementations or fallback stubs.
 Run the Linux socket and independent Python interoperability tests with
 `ctest --test-dir <build> -R thrift_c11_unix_ --output-on-failure`.
+
+## Framed transport
+
+Many Thrift servers in other languages (C++ `TNonblockingServer`, Java
+`THsHaServer`/`TThreadedSelectorServer`, Python `TFramedTransport`) require
+framed connections. Include `<thrift/c11/transport/thrift_framed_transport.h>`
+and wrap any byte transport, typically a TCP or Unix socket view:
+
+```c
+struct thrift_framed *framed = NULL;
+status = thrift_socket_transport(socket, &transport);
+if (status == THRIFT_OK)
+    status = thrift_framed_create(transport, THRIFT_FRAMED_DEFAULT_MAX_FRAME_SIZE,
+                                  &framed, &transport);
+if (status == THRIFT_OK)
+    status = thrift_protocol_init_kind(&protocol, transport, THRIFT_COMPACT);
+/* ... generated calls ... */
+thrift_framed_destroy(framed);
+thrift_socket_close(socket);
+```
+
+Each frame is a four-byte big-endian payload length followed by the payload,
+identical to `TFramedTransport` in C++, Java and Python. Writes are buffered;
+every `flush()` with pending output sends exactly one frame in a single
+underlying write and then flushes the underlying transport. A flush without
+output sends no frame (as in C++), for example after oneway calls. Reads load
+one whole frame at a time and never read past it, so blocking sockets do not
+wait for a following RPC. Empty incoming frames are skipped, with at most 64 in
+a row per read before `THRIFT_LIMIT`.
+
+The maximum frame size bounds both directions. It must be positive and at most
+`THRIFT_FRAMED_MAX_FRAME_SIZE` (2^31 - 1, the signed wire limit);
+`THRIFT_FRAMED_DEFAULT_MAX_FRAME_SIZE` is 256 MiB like the C++ default. A
+negative wire length returns `THRIFT_PROTOCOL`, an oversized one `THRIFT_LIMIT`,
+and a payload write past the bound `THRIFT_LIMIT`. An unframed peer is therefore
+rejected rather than misparsed: versioned Binary and Compact messages begin with
+a byte that reads as a negative length. Any failure poisons the wrapper; discard
+it together with the connection. Destroy releases buffers and never flushes or
+closes the borrowed transport. Framing composes with multiplexing and with the
+Zstd wrapper; the peer must use the same stack in the same order.
+
+On the server side, `thrift_server_serve_framed()` behaves like
+`thrift_server_serve_kind()` with an extra maximum frame size and answers each
+request in one frame. It accepts TCP and Unix listeners. The C++ simple server
+uses unframed connections by default; select framing on both peers explicitly.
+`tests/test_framed_rpc.c` shows generated client/server use, and
+`tests/test_framed_rpc.py` checks interoperability with the Python
+`TFramedTransport` in both directions, including rejection of unframed clients.
 
 ## Limits and error handling
 
