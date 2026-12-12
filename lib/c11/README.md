@@ -620,6 +620,54 @@ only installed on POSIX. There are no Windows implementations or fallback stubs.
 Run the Linux socket and independent Python interoperability tests with
 `ctest --test-dir <build> -R thrift_c11_unix_ --output-on-failure`.
 
+### Peer credentials
+
+A daemon that runs with more privileges than its clients can restrict which
+processes may connect, independent of filesystem permissions.
+`thrift_socket_peer_credentials(socket, &credentials)` returns the peer's PID,
+effective UID and primary GID as recorded by the kernel (`SO_PEERCRED`). On an
+accepted connection these describe the connecting client; on a client connection
+they describe the process that created the listener, so a client can also verify
+the daemon.
+
+`thrift_socket_set_peer_policy(listener, &policy)` makes every
+`thrift_socket_accept()` on that Unix listener check the peer first, which also
+covers `thrift_server_serve_kind()` and `thrift_server_serve_framed()`:
+
+```c
+uint32_t frontend_uid = 990; /* account of the unprivileged MCP server */
+struct thrift_peer_policy policy = {0};
+policy.uids = &frontend_uid;
+policy.uid_count = 1;
+status = thrift_socket_set_peer_policy(listener, &policy);
+for (;;) {
+    status = thrift_server_serve_framed(listener, process, &handler, request_count,
+                                        timeout_ms, THRIFT_COMPACT, max_frame_size);
+    if (status == THRIFT_PERMISSION_DENIED)
+        continue; /* already closed and logged; keep serving */
+    /* ... */
+}
+```
+
+A peer is admitted if its UID is in `uids` or its primary GID is in `gids`; the
+optional `authorize(credentials, context)` callback then runs for further checks
+(for example on the PID) and returns `THRIFT_OK` to admit. With both lists empty,
+only the callback decides; a policy without lists and callback is invalid. ID
+lists are copied, the callback context is borrowed. A rejected connection is
+closed before any byte is read, logged as a `socket.unix.peer_rejected` warning
+with uid, gid and pid, and accept returns `THRIFT_PERMISSION_DENIED` (or the
+callback's or credential query's error) while the listener stays usable. Passing
+NULL removes the policy.
+
+Credentials are captured at `connect()`/`listen()` time and are not updated if
+the peer later changes its IDs or passes the descriptor to another process.
+Supplementary groups are not checked. PIDs can be reused, so treat a PID check
+only as an additional signal. Keep restrictive directory permissions as well:
+the policy rejects after the connection exists, while permissions stop the
+connect itself. The query is implemented for Linux; other POSIX systems use a
+stub that returns `THRIFT_IO`. `tests/test_unix_peer_posix.c` covers queries and
+policies.
+
 ## Framed transport
 
 Many Thrift servers in other languages (C++ `TNonblockingServer`, Java
@@ -691,10 +739,11 @@ Enable it with `-DTHRIFT_C11_RUST_INTEROP=ON` (POSIX only; requires
 crates.io dependencies on first build) and run
 `ctest --test-dir <build> -R thrift_c11_rust_bridge --output-on-failure`.
 
-The runtime does not authenticate the connecting process. Restrict who can
-connect through the socket's directory permissions and group, as the test does
-with a mode 0700 directory; checking peer credentials (`SO_PEERCRED`) is not
-implemented.
+The daemon admits only the test's own UID through a peer policy (see
+[Peer credentials](#peer-credentials)), and an extra run with a different allowed
+UID must reject the Rust client before any request. The socket also lives in a
+mode 0700 directory, as a deployment should restrict it through directory
+permissions and group.
 
 ## Limits and error handling
 

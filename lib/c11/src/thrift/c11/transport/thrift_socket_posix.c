@@ -3,6 +3,7 @@
 #include <thrift/c11/transport/thrift_socket.h>
 #include <thrift/c11/transport/thrift_unix_socket.h>
 #include "../thrift_log_internal.h"
+#include "thrift_peer_credentials_internal.h"
 #include <errno.h>
 #include <limits.h>
 #include <netdb.h>
@@ -14,7 +15,21 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-struct thrift_socket { int handle; bool listener; };
+/* Owned copy of a listener's peer policy; the callback context stays borrowed. */
+struct peer_policy {
+    uint32_t *uids;
+    size_t uid_count;
+    uint32_t *gids;
+    size_t gid_count;
+    enum thrift_status (*authorize)(const struct thrift_peer_credentials *, void *);
+    void *context;
+};
+struct thrift_socket {
+    int handle;
+    bool listener;
+    bool unix_domain;
+    struct peer_policy *policy; /* Unix listeners only; NULL admits every peer. */
+};
 
 static enum thrift_status socket_error(int native_error)
 {
@@ -83,8 +98,126 @@ static enum thrift_status unix_socket_open(const char *path, bool listener,
     }
     socket_value->handle = fd;
     socket_value->listener = listener;
+    socket_value->unix_domain = true;
     *out = socket_value;
     return THRIFT_OK;
+}
+
+static void peer_policy_free(struct peer_policy *policy)
+{
+    if (!policy)
+        return;
+    free(policy->uids);
+    free(policy->gids);
+    free(policy);
+}
+
+static enum thrift_status copy_ids(const uint32_t *source, size_t count, uint32_t **out)
+{
+    *out = NULL;
+    if (!count)
+        return THRIFT_OK;
+    if (count > SIZE_MAX / sizeof(*source))
+        return THRIFT_LIMIT;
+    *out = malloc(count * sizeof(*source));
+    if (!*out)
+        return THRIFT_NOMEM;
+    memcpy(*out, source, count * sizeof(*source));
+    return THRIFT_OK;
+}
+
+static enum thrift_status thrift_socket_set_peer_policy_impl(struct thrift_socket *listener,
+    const struct thrift_peer_policy *policy)
+{
+    struct peer_policy *copy;
+    enum thrift_status status;
+    if (!listener || !listener->listener || !listener->unix_domain)
+        return THRIFT_INVALID;
+    if (!policy) {
+        peer_policy_free(listener->policy);
+        listener->policy = NULL;
+        return THRIFT_OK;
+    }
+    if ((!policy->uids && policy->uid_count) || (!policy->gids && policy->gid_count) ||
+        (!policy->uid_count && !policy->gid_count && !policy->authorize))
+        return THRIFT_INVALID;
+    copy = calloc(1, sizeof(*copy));
+    if (!copy)
+        return THRIFT_NOMEM;
+    status = copy_ids(policy->uids, policy->uid_count, &copy->uids);
+    if (status == THRIFT_OK)
+        status = copy_ids(policy->gids, policy->gid_count, &copy->gids);
+    if (status != THRIFT_OK) {
+        peer_policy_free(copy);
+        return status;
+    }
+    copy->uid_count = policy->uid_count;
+    copy->gid_count = policy->gid_count;
+    copy->authorize = policy->authorize;
+    copy->context = policy->context;
+    peer_policy_free(listener->policy);
+    listener->policy = copy;
+    return THRIFT_OK;
+}
+
+enum thrift_status thrift_socket_set_peer_policy(struct thrift_socket *listener,
+                                                 const struct thrift_peer_policy *policy)
+{
+    struct thrift_log_scope scope = thrift_log_begin(THRIFT_LOG_INFO, "socket.unix.peer_policy",
+        policy ? policy->uid_count + policy->gid_count : 0);
+    enum thrift_status status = thrift_socket_set_peer_policy_impl(listener, policy);
+    thrift_log_end(scope, status);
+    return status;
+}
+
+enum thrift_status thrift_socket_peer_credentials(const struct thrift_socket *socket_value,
+                                                  struct thrift_peer_credentials *credentials)
+{
+    struct thrift_peer_credentials peer;
+    enum thrift_status status;
+    if (!socket_value || !credentials || socket_value->listener || !socket_value->unix_domain)
+        return THRIFT_INVALID;
+    status = thrift_peer_credentials_native(socket_value->handle, &peer);
+    if (status == THRIFT_OK)
+        *credentials = peer;
+    return status;
+}
+
+static bool id_listed(const uint32_t *ids, size_t count, uint32_t id)
+{
+    size_t index;
+    for (index = 0; index < count; ++index)
+        if (ids[index] == id)
+            return true;
+    return false;
+}
+
+/* Decide whether an accepted connection may be returned to the caller. */
+static enum thrift_status peer_admit(const struct peer_policy *policy, int handle)
+{
+    enum { DETAIL_SIZE = 128 };
+    struct thrift_peer_credentials peer;
+    char detail[DETAIL_SIZE];
+    enum thrift_status status = thrift_peer_credentials_native(handle, &peer);
+    if (status != THRIFT_OK)
+        return status;
+    if ((policy->uid_count || policy->gid_count) &&
+        !id_listed(policy->uids, policy->uid_count, peer.uid) &&
+        !id_listed(policy->gids, policy->gid_count, peer.gid))
+        status = THRIFT_PERMISSION_DENIED;
+    if (status == THRIFT_OK && policy->authorize)
+        status = policy->authorize(&peer, policy->context);
+    if (status != THRIFT_OK) {
+        struct thrift_log_event event = {
+            THRIFT_LOG_WARNING, THRIFT_LOG_END, "socket.unix.peer_rejected", status,
+            0, NULL, 0, NULL
+        };
+        if (snprintf(detail, sizeof(detail), "closed connection from uid=%lu gid=%lu pid=%lld", (unsigned long)peer.uid,
+                     (unsigned long)peer.gid, (long long)peer.pid) > 0)
+            event.detail = detail;
+        thrift_log_write(&event);
+    }
+    return status;
 }
 
 enum thrift_status thrift_socket_connect_unix(const char *path, struct thrift_socket **out)
@@ -228,6 +361,19 @@ static enum thrift_status thrift_socket_accept_impl(struct thrift_socket *listen
         }
     }
     socket_value->handle = fd;
+    socket_value->unix_domain = listener->unix_domain;
+    if (listener->policy) {
+        enum thrift_status status = peer_admit(listener->policy, fd);
+        if (status != THRIFT_OK) {
+            if (close(fd) != 0) {
+                saved_error = errno;
+                /* Preserve the admission result; close is attempted exactly once. */
+                thrift_log_native("errno", saved_error);
+            }
+            free(socket_value);
+            return status;
+        }
+    }
     *out = socket_value;
     return THRIFT_OK;
 }
@@ -358,6 +504,7 @@ static enum thrift_status thrift_socket_close_impl(struct thrift_socket *socket_
         int saved_error = errno;
         status = socket_error(saved_error);
     }
+    peer_policy_free(socket_value->policy);
     free(socket_value);
     return status;
 }

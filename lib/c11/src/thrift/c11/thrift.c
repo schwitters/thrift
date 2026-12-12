@@ -46,6 +46,7 @@ const char *thrift_status_string(enum thrift_status status)
     case THRIFT_NULL_MAP_VALUES: return "nonempty map has no value storage";
     case THRIFT_INVALID_OWNERSHIP: return "self-ownership or shared destination storage";
     case THRIFT_OUTPUT_NOT_EMPTY: return "allocation output is not empty";
+    case THRIFT_PERMISSION_DENIED: return "peer not authorized";
     default: return "unknown status";
     }
 }

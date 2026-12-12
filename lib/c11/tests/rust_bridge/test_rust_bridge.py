@@ -2,10 +2,12 @@
 """Rust client -> C11 daemon over a Unix-domain socket with the Compact protocol.
 
 Models an unprivileged Rust front end (for example an MCP server) forwarding
-tool calls to a privileged C11 daemon. Runs unframed and framed stacks, and
-checks that a framing mismatch fails cleanly on both sides instead of hanging.
+tool calls to a privileged C11 daemon. Runs unframed and framed stacks, checks
+that a framing mismatch fails cleanly on both sides instead of hanging, and that
+the daemon's peer-credential policy rejects a client whose UID is not allowed.
 """
 import contextlib
+import os
 import pathlib
 import selectors
 import stat
@@ -36,9 +38,11 @@ def daemon(command):
         child.communicate(timeout=PROCESS_TIMEOUT_SECONDS)
 
 
-def run_pair(daemon_executable, client_executable, directory, daemon_framing, client_framing):
+def run_pair(daemon_executable, client_executable, directory, daemon_framing, client_framing,
+             allowed_uid=None):
     path = pathlib.Path(directory) / "daemon.sock"
-    with daemon([daemon_executable, "--server", str(path), daemon_framing]) as server:
+    allowed_uid = os.geteuid() if allowed_uid is None else allowed_uid
+    with daemon([daemon_executable, "--server", str(path), daemon_framing, str(allowed_uid)]) as server:
         if not stat.S_ISSOCK(path.lstat().st_mode):
             raise RuntimeError("Daemon did not create a socket")
         client = subprocess.run([client_executable, str(path), client_framing], capture_output=True,
@@ -70,6 +74,14 @@ def main():
                 daemon_executable, client_executable, directory, daemon_framing, client_framing)
             if not client_code or not daemon_code:
                 raise RuntimeError(f"daemon {daemon_framing} / client {client_framing}: mismatch accepted")
+
+        # A peer whose UID the daemon does not allow is closed before any request.
+        client_code, _, _, daemon_code, daemon_out, daemon_err = run_pair(
+            daemon_executable, client_executable, directory, "framed", "framed", os.geteuid() + 1)
+        if not client_code:
+            raise RuntimeError("Rust client succeeded against a daemon that denies its UID")
+        if daemon_code or daemon_out.strip() != "DENIED" or "peer_rejected" not in daemon_err:
+            raise RuntimeError(f"Daemon did not reject the peer: {daemon_out} {daemon_err}")
 
 
 if __name__ == "__main__":

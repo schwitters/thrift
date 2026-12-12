@@ -47,6 +47,11 @@ if(WIN32)
 else()
     target_sources(thrift_c11 PRIVATE src/thrift/c11/transport/thrift_socket_posix.c
         src/thrift/c11/thrift_log_posix.c)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_sources(thrift_c11 PRIVATE src/thrift/c11/transport/thrift_peer_credentials_linux.c)
+    else()
+        target_sources(thrift_c11 PRIVATE src/thrift/c11/transport/thrift_peer_credentials_stub.c)
+    endif()
 endif()
 # Match the generator's identifier/file-stem normalization.
 function(thrift_c11_file_stem output input)

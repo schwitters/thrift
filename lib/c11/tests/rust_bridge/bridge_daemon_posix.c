@@ -2,17 +2,21 @@
 /* C11 side of the Rust interoperability test: a "privileged" daemon that serves
  * one front-end connection on a filesystem Unix-domain socket with the Compact
  * protocol, either unframed or framed.
- *   bridge_daemon --server PATH buffered|framed
- * Prints "READY" once listening and "CANCELLED <ids>" after the connection. */
+ *   bridge_daemon --server PATH buffered|framed ALLOWED_UID
+ * Only peers with ALLOWED_UID may connect (SO_PEERCRED). Prints "READY" once
+ * listening, then "CANCELLED <ids>" after the connection or "DENIED" if the
+ * peer was rejected. */
 #include "bridge_types.h"
 #include <thrift/c11/server/thrift_simple_server.h>
 #include <thrift/c11/transport/thrift_unix_socket.h>
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { MODE_ARGUMENT = 1, PATH_ARGUMENT = 2, FRAMING_ARGUMENT = 3, ARGUMENT_COUNT = 4,
+enum { MODE_ARGUMENT = 1, PATH_ARGUMENT = 2, FRAMING_ARGUMENT = 3, UID_ARGUMENT = 4,
+       ARGUMENT_COUNT = 5, DECIMAL_BASE = 10,
        RPC_TIMEOUT_MS = 5000, MAX_FRAME_SIZE = 4 * 1024 * 1024,
        /* ping, execute (allowed), execute (denied), execute (large), cancel,
         * cancelled_count, shutdown (not installed), ping. Must match the client. */
@@ -132,6 +136,18 @@ static enum thrift_status cancelled_count(void *user_context,
     return THRIFT_OK;
 }
 
+static enum thrift_status parse_uid(const char *text, uint32_t *uid)
+{
+    char *end = NULL;
+    unsigned long value;
+    errno = 0;
+    value = strtoul(text, &end, DECIMAL_BASE);
+    if (errno || !end || end == text || *end || value > UINT32_MAX)
+        return THRIFT_INVALID;
+    *uid = (uint32_t)value;
+    return THRIFT_OK;
+}
+
 static enum thrift_status process(struct thrift_protocol *protocol, void *context)
 {
     struct daemon_state *state = context;
@@ -142,6 +158,8 @@ int main(int argc, char **argv)
 {
     struct daemon_state state = {{0}, {0}, 0};
     struct thrift_socket *listener = NULL;
+    struct thrift_peer_policy policy = {0};
+    uint32_t allowed_uid = 0;
     enum thrift_status status, close_status;
     bool framed;
     size_t index;
@@ -153,6 +171,10 @@ int main(int argc, char **argv)
         framed = false;
     else
         return EXIT_FAILURE;
+    if (parse_uid(argv[UID_ARGUMENT], &allowed_uid) != THRIFT_OK)
+        return EXIT_FAILURE;
+    policy.uids = &allowed_uid;
+    policy.uid_count = 1;
     state.handler.user_context = &state;
     state.handler.f_ping = ping;
     state.handler.f_execute = execute;
@@ -160,6 +182,8 @@ int main(int argc, char **argv)
     state.handler.f_cancelled_count = cancelled_count;
     /* f_shutdown stays NULL: the client must receive an application exception. */
     status = thrift_socket_listen_unix(argv[PATH_ARGUMENT], &listener);
+    if (status == THRIFT_OK)
+        status = thrift_socket_set_peer_policy(listener, &policy);
     if (status == THRIFT_OK && (puts("READY") == EOF || fflush(stdout) != 0))
         status = THRIFT_IO;
     if (status == THRIFT_OK && framed)
@@ -169,6 +193,12 @@ int main(int argc, char **argv)
         status = thrift_server_serve_kind(listener, process, &state, REQUEST_COUNT,
                                           RPC_TIMEOUT_MS, THRIFT_COMPACT);
     close_status = thrift_socket_close(listener);
+    if (status == THRIFT_PERMISSION_DENIED) {
+        /* Report the rejection; a real daemon would log it and accept again. */
+        if (puts("DENIED") == EOF)
+            status = THRIFT_IO;
+        return status == THRIFT_IO || close_status != THRIFT_OK ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
     if (status == THRIFT_OK)
         status = close_status;
     if (status == THRIFT_OK && fputs("CANCELLED", stdout) == EOF)
