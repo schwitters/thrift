@@ -668,6 +668,34 @@ uses unframed connections by default; select framing on both peers explicitly.
 `tests/test_framed_rpc.py` checks interoperability with the Python
 `TFramedTransport` in both directions, including rejection of unframed clients.
 
+## Rust front end and Unix-socket daemon
+
+`tests/rust_bridge/` checks a privilege-separation setup: an unprivileged Rust
+process (for example an MCP server) forwards tool calls over a filesystem
+Unix-domain socket to a C11 daemon running with higher privileges, using the
+Compact protocol. `bridge.thrift` defines the daemon interface;
+`bridge_daemon_posix.c` serves it with `thrift_socket_listen_unix()` and either
+`thrift_server_serve_kind()` or `thrift_server_serve_framed()`, and
+`client/src/main.rs` uses this checkout's Rust library (`lib/rs`) over
+`std::os::unix::net::UnixStream` with buffered or framed transports.
+
+One connection covers a void call, a struct call with binary, map and list
+fields (including UTF-8), a declared `PermissionDenied` exception, a 512 KiB
+payload echo, a oneway call followed by a call that observes it, an application
+exception for a method the daemon does not install, and a call after that
+exception. Both unframed and framed stacks run, and mismatched stacks must fail
+on both sides without hanging.
+
+Enable it with `-DTHRIFT_C11_RUST_INTEROP=ON` (POSIX only; requires
+`THRIFT_C11_COMPILER`, Python and `cargo`, which fetches the Rust library's
+crates.io dependencies on first build) and run
+`ctest --test-dir <build> -R thrift_c11_rust_bridge --output-on-failure`.
+
+The runtime does not authenticate the connecting process. Restrict who can
+connect through the socket's directory permissions and group, as the test does
+with a mode 0700 directory; checking peer credentials (`SO_PEERCRED`) is not
+implemented.
+
 ## Limits and error handling
 
 Defaults are 16 MiB of wire data, 32 MiB of cumulative allocation, one million

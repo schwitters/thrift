@@ -243,3 +243,46 @@ if(THRIFT_C11_TLS AND TARGET thrift_c11_test_types)
     add_test(NAME thrift_c11_tls_rpc COMMAND thrift_c11_tls_rpc_test "${tls_certificate}" "${tls_key}" "${tls_ca}")
     set_tests_properties(thrift_c11_tls_rpc PROPERTIES TIMEOUT 30)
 endif()
+
+# Rust front end -> privileged C11 daemon over a Unix-domain socket (Compact).
+if(THRIFT_C11_RUST_INTEROP)
+    if(WIN32)
+        message(FATAL_ERROR "THRIFT_C11_RUST_INTEROP uses Unix-domain sockets and is POSIX-only")
+    endif()
+    if(NOT c11_compiler)
+        message(FATAL_ERROR "THRIFT_C11_RUST_INTEROP requires THRIFT_C11_COMPILER")
+    endif()
+    find_program(CARGO_EXECUTABLE cargo REQUIRED)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(bridge_source "${CMAKE_CURRENT_SOURCE_DIR}/rust_bridge")
+    set(bridge_binary "${CMAKE_CURRENT_BINARY_DIR}/rust_bridge")
+    set(bridge_c_dir "${bridge_binary}/gen-c")
+    set(bridge_crate "${bridge_binary}/client")
+    file(MAKE_DIRECTORY "${bridge_c_dir}" "${bridge_crate}/src")
+    add_custom_command(OUTPUT "${bridge_c_dir}/bridge_types.c" "${bridge_c_dir}/bridge_types.h"
+        BYPRODUCTS "${bridge_c_dir}/bridge_client.c" "${bridge_c_dir}/bridge_client.h"
+        COMMAND "${c11_compiler}" --gen c11 -out "${bridge_c_dir}" "${bridge_source}/bridge.thrift"
+        DEPENDS "${c11_compiler}" "${bridge_source}/bridge.thrift" VERBATIM)
+    add_executable(thrift_c11_bridge_daemon "${bridge_source}/bridge_daemon_posix.c"
+        "${bridge_c_dir}/bridge_types.c")
+    target_include_directories(thrift_c11_bridge_daemon PRIVATE "${bridge_c_dir}")
+    target_link_libraries(thrift_c11_bridge_daemon PRIVATE thrift_c11)
+    set_target_properties(thrift_c11_bridge_daemon PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+    thrift_c11_warnings(thrift_c11_bridge_daemon)
+
+    set(THRIFT_RS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../rs")
+    configure_file("${bridge_source}/client/Cargo.toml.in" "${bridge_crate}/Cargo.toml" @ONLY)
+    set(bridge_client "${bridge_binary}/target/release/c11-bridge-client")
+    add_custom_command(OUTPUT "${bridge_client}"
+        COMMAND "${c11_compiler}" --gen rs -out "${bridge_crate}/src" "${bridge_source}/bridge.thrift"
+        COMMAND "${CMAKE_COMMAND}" -E copy "${bridge_source}/client/src/main.rs" "${bridge_crate}/src/main.rs"
+        COMMAND "${CARGO_EXECUTABLE}" build --release --quiet
+            --manifest-path "${bridge_crate}/Cargo.toml" --target-dir "${bridge_binary}/target"
+        DEPENDS "${c11_compiler}" "${bridge_source}/bridge.thrift" "${bridge_source}/client/src/main.rs"
+            "${bridge_crate}/Cargo.toml"
+        COMMENT "Building Rust bridge client with cargo" VERBATIM)
+    add_custom_target(thrift_c11_rust_bridge_client ALL DEPENDS "${bridge_client}")
+    add_test(NAME thrift_c11_rust_bridge COMMAND "${Python3_EXECUTABLE}"
+        "${bridge_source}/test_rust_bridge.py" "$<TARGET_FILE:thrift_c11_bridge_daemon>" "${bridge_client}")
+    set_tests_properties(thrift_c11_rust_bridge PROPERTIES TIMEOUT 120)
+endif()
