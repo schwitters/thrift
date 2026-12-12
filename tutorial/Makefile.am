@@ -27,6 +27,8 @@ if WITH_C_GLIB
 SUBDIRS += c_glib
 endif
 
+SUBDIRS += c_c11
+
 if WITH_CPP
 SUBDIRS += cpp
 endif
