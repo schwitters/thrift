@@ -285,6 +285,14 @@ void thrift_tls_context_destroy(struct thrift_tls_context *context)
     if (context->roots && !CertCloseStore(context->roots, 0)) thrift_log_native("win32", GetLastError());
     free(context);
 }
+/* Client certificates are not implemented for Schannel: context creation rejects
+ * the corresponding options, so no connection ever has a verified client identity. */
+bool thrift_tls_context_verifies_clients(const struct thrift_tls_context *context) { (void)context; return false; }
+enum thrift_status thrift_tls_engine_peer_subject(const struct thrift_tls_engine *engine, char *buffer, size_t size)
+{
+    (void)engine; (void)buffer; (void)size;
+    return THRIFT_INVALID;
+}
 enum thrift_status thrift_tls_engine_create(struct thrift_tls_context *context, const char *name, struct thrift_tls_engine *engine)
 {
     struct schannel_state *state = calloc(1, sizeof(*state));

@@ -50,8 +50,49 @@ reactor: `thrift_tls_server_poll()` logs a `tls.server.accept` warning, keeps
 serving established connections and stops polling the listener for 100 ms, so a
 connection left in the backlog cannot spin the loop. Connections that fail while
 still queued are dropped silently. Keep `max_connections` below the process's
-descriptor limit; the server does not authenticate clients at the TLS layer
-(no client certificates), so any peer can occupy a slot until its deadline.
+descriptor limit. Without client certificates any peer can complete a handshake
+and occupy a slot until its deadline.
+
+## Client certificates (mutual TLS, Linux)
+
+Set `ca_file` in the **server's** `thrift_tls_options` to the PEM CA that issues
+your client certificates. The server then demands a client certificate in every
+handshake and rejects clients that present none, one from another CA, an expired
+one, or one not valid for TLS client authentication (for example a server
+certificate). A client supplies its identity through `certificate_file` and
+`private_key_file` (optionally `password`) in its own options, next to the
+`ca_file` it uses to verify the server:
+
+```c
+struct thrift_tls_options server = {0}, client = {0};
+server.server = true;
+server.certificate_file = "server.pem"; server.private_key_file = "server-key.pem";
+server.ca_file = "client-ca.pem";            /* makes client certificates mandatory */
+client.ca_file = "server-ca.pem";
+client.certificate_file = "frontend.pem"; client.private_key_file = "frontend-key.pem";
+```
+
+Every certificate from that CA is admitted. To admit specific identities only, set
+`authorize_peer` in `thrift_tls_server_options`: it receives the verified
+certificate's subject in RFC 2253 form (for example `CN=frontend,O=Example`) after
+the handshake and before any request is read, and the connection is closed unless
+it returns `THRIFT_OK`. It runs on the reactor thread and must not block. It
+requires a context with `ca_file`; otherwise server creation returns
+`THRIFT_INVALID`. Rejections are logged as `tls.server.peer_rejected` without the
+subject. `thrift_tls_peer_subject()` returns the same string for any established
+connection, on a client the server's subject.
+
+With TLS 1.3 the client finishes its handshake before the server has checked the
+client certificate, so a rejected client sees the failure on its first read or
+write, not in `thrift_tls_handshake()`. Revocation (CRL/OCSP) is not checked;
+rotate the client CA or use `authorize_peer` to exclude identities. Use a CA
+dedicated to client certificates: a general-purpose CA would admit every
+certificate it ever issued for client authentication.
+
+The Windows/Schannel backend does not implement client certificates: a server
+context with `ca_file` or a client context with `certificate_file` returns
+`THRIFT_INVALID`, and `thrift_tls_peer_subject()` returns `THRIFT_INVALID`.
+`tests/test_tls_client_cert_posix.c` covers the cases above.
 
 The current readiness backends use POSIX `poll` / Windows `WSAPoll`, with a
 10 ms maximum wait quantum to observe worker completions. This avoids a thread
@@ -71,8 +112,9 @@ Plain TCP clients without framing are not compatible with this listener.
 Linux servers load a PEM certificate chain and PEM private key. Windows servers
 load a PKCS#12/PFX file containing the server identity. A password may be supplied
 in `thrift_tls_options.password`; the library does not retain or log it. Pass
-NULL for `private_key_file` on Windows. `ca_file` is client-only: a PEM CA bundle
-on Linux, or one DER CA certificate on Windows. NULL selects platform roots.
+NULL for `private_key_file` on Windows. On a client `ca_file` is a PEM CA bundle
+on Linux, or one DER CA certificate on Windows; NULL selects platform roots. On a
+Linux server it enables [client certificates](#client-certificates-mutual-tls-linux).
 The custom Windows CA is isolated in a private chain engine and is not installed
 into a system trust store.
 
@@ -96,7 +138,7 @@ issuing CA.
 Clients validate trust, validity period, server-auth usage and DNS/IP identity.
 There is no insecure verification switch. Chain construction does not retrieve
 certificates over the network in the reactor. Automatic CRL/OCSP revocation
-checking, client certificates/mTLS, TLS 0-RTT, ALPN and an asynchronous generated
+checking, client certificates on Windows, TLS 0-RTT, ALPN and an asynchronous generated
 client API are outside this implementation's scope. OpenSSL disables TLS 1.2
 renegotiation; Schannel handles its native post-handshake control messages.
 

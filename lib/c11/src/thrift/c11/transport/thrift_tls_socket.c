@@ -81,6 +81,11 @@ enum thrift_status thrift_tls_port(const struct thrift_tls_socket *socket, uint1
 {
     return socket && port ? thrift_net_port(socket->net, port) : THRIFT_INVALID;
 }
+enum thrift_status thrift_tls_peer_subject(const struct thrift_tls_socket *socket, char *buffer, size_t size)
+{
+    if (!socket || socket->listener || !socket->established || !buffer || !size) return THRIFT_INVALID;
+    return thrift_tls_engine_peer_subject(&socket->engine, buffer, size);
+}
 unsigned thrift_tls_interest(const struct thrift_tls_socket *socket) { return socket ? socket->interest : 0; }
 enum thrift_status thrift_tls_poll(struct thrift_tls_poll_entry *entries, size_t count, uint32_t timeout_ms)
 {

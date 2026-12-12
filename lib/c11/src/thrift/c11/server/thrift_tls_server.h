@@ -17,6 +17,14 @@ struct thrift_tls_server_options {
     size_t worker_count; /**< Fixed processor pool size, 1 through 64. */
     enum thrift_protocol_kind kind; /**< Binary or Compact; multiplexing belongs to processor. */
     const struct thrift_limits *limits; /**< Optional copied protocol resource ceilings. */
+    /** @brief Optional check of the client certificate after a mutual-TLS handshake
+     * and before any request is read. Requires a context created with ca_file
+     * (otherwise creation returns THRIFT_INVALID). Receives the verified
+     * certificate's RFC 2253 subject, for example "CN=frontend", borrowed for the
+     * call. Return THRIFT_OK to admit the connection; any other status closes it.
+     * Runs on the reactor thread inside poll: do not block. */
+    enum thrift_status (*authorize_peer)(const char *subject, void *context);
+    void *authorize_context; /**< Borrowed callback state, alive until destroy. */
 };
 /** @brief Create listener and workers, without starting a reactor thread.
  * Handler/context remain borrowed until destroy. Handlers may run concurrently;

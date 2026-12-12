@@ -12,10 +12,18 @@ struct thrift_tls_socket;
 /** @brief Credentials copied/loaded during context creation. TLS 1.2 or newer. */
 struct thrift_tls_options {
     bool server; /**< Server credentials rather than a verifying client. */
-    const char *certificate_file; /**< Server PEM chain on Linux, PKCS#12 file on Windows. */
-    const char *private_key_file; /**< Linux PEM private key; NULL on Windows. */
+    /** @brief Own identity. Server: required PEM chain on Linux, PKCS#12 file on Windows.
+     * Client (Linux only): optional PEM chain presented when the server asks for a
+     * client certificate; requires private_key_file. */
+    const char *certificate_file;
+    const char *private_key_file; /**< Linux PEM private key for certificate_file; NULL on Windows. */
     const char *password; /**< Optional key/PFX password; never retained or logged. */
-    const char *ca_file; /**< Client-only trusted PEM CA on Linux, DER CA on Windows; NULL uses system roots. */
+    /** @brief Trust anchors for the peer. Client: trusted PEM CA on Linux, DER CA on
+     * Windows; NULL uses system roots. Server (Linux only): PEM CA that issued the
+     * admitted client certificates. Setting it makes client certificates mandatory
+     * (mutual TLS): a client without a certificate from this CA, or with one not
+     * valid for client authentication, fails the handshake. NULL accepts any client. */
+    const char *ca_file;
     bool machine_key; /**< Windows server: use machine CNG key storage for service accounts; false uses user storage. Linux requires false. */
 };
 /** @brief Load immutable credentials; out is cleared on failure.
@@ -31,6 +39,19 @@ enum thrift_status thrift_tls_context_create(const struct thrift_tls_options *op
  * @param context Borrowed initialized credential context; must outlive derived sockets.
  */
 void thrift_tls_context_destroy(struct thrift_tls_context *context);
+/** @brief Copy the verified peer certificate's subject as an RFC 2253 string,
+ * for example "CN=frontend,O=Example".
+ *
+ * On a server connection this is the client certificate of a mutual-TLS
+ * handshake; on a client connection the server certificate. Valid once the
+ * handshake completed. Linux only; Windows returns THRIFT_INVALID.
+ * @param socket Established connection.
+ * @param buffer Destination for the NUL-terminated subject.
+ * @param size Capacity of buffer in bytes.
+ * @return THRIFT_OK, THRIFT_INVALID without a peer certificate or established
+ * connection, THRIFT_LIMIT if the buffer is too small, or a platform error.
+ */
+enum thrift_status thrift_tls_peer_subject(const struct thrift_tls_socket *socket, char *buffer, size_t size);
 /** @brief Begin TCP connect to a numeric IPv4/IPv6 address (no blocking DNS).
  * server_name is the required certificate identity (DNS name or IP) and is copied.
  * Returns OK with an owned socket; advance TCP/TLS with handshake().

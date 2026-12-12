@@ -7,7 +7,7 @@
 #include <string.h>
 
 enum connection_phase { TLS_HANDSHAKE, FRAME_HEADER, FRAME_BODY, JOB_WAIT, JOB_RUN, FRAME_REPLY };
-enum { TLS_CONNECTION_LIMIT = 4096, TLS_ACCEPT_BACKOFF_MS = 100 };
+enum { TLS_CONNECTION_LIMIT = 4096, TLS_ACCEPT_BACKOFF_MS = 100, TLS_SUBJECT_SIZE = 1024 };
 struct tls_connection {
     struct thrift_tls_server *server;
     struct thrift_tls_socket *socket;
@@ -152,6 +152,26 @@ static enum thrift_status send_frame(struct tls_connection *connection, uint64_t
     if (status == THRIFT_OK) next_request(connection, now);
     return status;
 }
+/* Called once per connection, right after its handshake completed. */
+static enum thrift_status authorize_connection(struct tls_connection *connection)
+{
+    const struct thrift_tls_server_options *options = &connection->server->options;
+    char subject[TLS_SUBJECT_SIZE];
+    enum thrift_status status;
+    if (!options->authorize_peer) return THRIFT_OK;
+    status = thrift_tls_peer_subject(connection->socket, subject, sizeof(subject));
+    if (status == THRIFT_OK && options->authorize_peer(subject, options->authorize_context) != THRIFT_OK)
+        status = THRIFT_PERMISSION_DENIED;
+    if (status != THRIFT_OK) {
+        /* The subject is left out: log sinks may be less protected than the service. */
+        const struct thrift_log_event event = {
+            THRIFT_LOG_WARNING, THRIFT_LOG_END, "tls.server.peer_rejected", status, 0, NULL, 0,
+            "client certificate not authorized, connection closed"
+        };
+        thrift_log_write(&event);
+    }
+    return status;
+}
 static void service_connection(struct tls_connection *connection, uint64_t now)
 {
     enum thrift_status status = THRIFT_OK;
@@ -162,6 +182,7 @@ static void service_connection(struct tls_connection *connection, uint64_t now)
     }
     if (connection->phase == TLS_HANDSHAKE) {
         status = thrift_tls_handshake(connection->socket);
+        if (status == THRIFT_OK) status = authorize_connection(connection);
         if (status == THRIFT_OK) next_request(connection, now);
     }
     if (status == THRIFT_OK && (connection->phase == FRAME_HEADER || connection->phase == FRAME_BODY))
@@ -275,7 +296,8 @@ static enum thrift_status create_server(const struct thrift_tls_server_options *
         || options->max_frame_size == 0 || options->max_frame_size > INT32_MAX
         || options->timeout_ms == 0 || options->timeout_ms > INT_MAX
         || options->worker_count == 0 || options->worker_count > THRIFT_TLS_WORKER_LIMIT
-        || (options->kind != THRIFT_BINARY && options->kind != THRIFT_COMPACT)) return THRIFT_INVALID;
+        || (options->kind != THRIFT_BINARY && options->kind != THRIFT_COMPACT)
+        || (options->authorize_peer && !thrift_tls_context_verifies_clients(options->context))) return THRIFT_INVALID;
     server = calloc(1, sizeof(*server));
     if (server == NULL) return THRIFT_NOMEM;
     server->options = *options;

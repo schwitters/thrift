@@ -8,7 +8,8 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-struct thrift_tls_context { SSL_CTX *ssl; bool server; };
+struct thrift_tls_context { SSL_CTX *ssl; bool server, verifies_clients; };
+static const unsigned char session_context[] = "thrift-c11";
 static enum thrift_status ssl_error(void)
 {
     thrift_log_native("openssl", (int64_t)ERR_peek_last_error());
@@ -25,6 +26,33 @@ static int password_copy(char *buffer, int capacity, int writing, void *context)
     return (int)size;
 }
 bool thrift_tls_context_server(const struct thrift_tls_context *context) { return context && context->server; }
+bool thrift_tls_context_verifies_clients(const struct thrift_tls_context *context) { return context && context->verifies_clients; }
+static enum thrift_status load_identity(SSL_CTX *ssl, const struct thrift_tls_options *options)
+{
+    enum thrift_status status;
+    SSL_CTX_set_default_passwd_cb(ssl, password_copy);
+    SSL_CTX_set_default_passwd_cb_userdata(ssl, (void *)options->password);
+    if (SSL_CTX_use_certificate_chain_file(ssl, options->certificate_file) != 1 ||
+        SSL_CTX_use_PrivateKey_file(ssl, options->private_key_file, SSL_FILETYPE_PEM) != 1 ||
+        SSL_CTX_check_private_key(ssl) != 1) status = ssl_error();
+    else status = THRIFT_OK;
+    SSL_CTX_set_default_passwd_cb_userdata(ssl, NULL);
+    return status;
+}
+/* Demand a client certificate issued by ca_file. OpenSSL then also requires the
+ * certificate to be usable for TLS client authentication. */
+static enum thrift_status require_clients(SSL_CTX *ssl, const char *ca_file)
+{
+    STACK_OF(X509_NAME) *names;
+    if (SSL_CTX_load_verify_locations(ssl, ca_file, NULL) != 1) return ssl_error();
+    names = SSL_load_client_CA_file(ca_file);
+    if (!names) return ssl_error();
+    SSL_CTX_set_client_CA_list(ssl, names); /* Takes ownership of names. */
+    SSL_CTX_set_verify(ssl, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+    /* Resumed sessions carry the verified identity; OpenSSL requires a context ID for that. */
+    if (SSL_CTX_set_session_id_context(ssl, session_context, sizeof(session_context) - 1) != 1) return ssl_error();
+    return THRIFT_OK;
+}
 enum thrift_status thrift_tls_context_create(const struct thrift_tls_options *options, struct thrift_tls_context **out)
 {
     struct thrift_log_scope scope = thrift_log_begin(THRIFT_LOG_DEBUG, "tls.credentials", 0);
@@ -32,8 +60,8 @@ enum thrift_status thrift_tls_context_create(const struct thrift_tls_options *op
     enum thrift_status status = THRIFT_INVALID;
     if (!out) goto done;
     *out = NULL;
-    if (!options || options->machine_key || (options->server && options->ca_file) || (options->server && (!options->certificate_file || !options->private_key_file)) ||
-        (!options->server && (options->certificate_file || options->private_key_file || options->password))) goto done;
+    if (!options || options->machine_key || (options->server && (!options->certificate_file || !options->private_key_file)) ||
+        (!options->certificate_file != !options->private_key_file) || (options->password && !options->private_key_file)) goto done;
     context = calloc(1, sizeof(*context));
     if (!context) { status = THRIFT_NOMEM; goto done; }
     ERR_clear_error();
@@ -44,17 +72,16 @@ enum thrift_status thrift_tls_context_create(const struct thrift_tls_options *op
     SSL_CTX_set_max_cert_list(context->ssl, THRIFT_TLS_CIPHER_LIMIT);
     SSL_CTX_set_options(context->ssl, SSL_OP_NO_COMPRESSION | SSL_OP_NO_RENEGOTIATION);
     if (options->server) {
-        SSL_CTX_set_default_passwd_cb(context->ssl, password_copy);
-        SSL_CTX_set_default_passwd_cb_userdata(context->ssl, (void *)options->password);
-        if (SSL_CTX_use_certificate_chain_file(context->ssl, options->certificate_file) != 1 ||
-            SSL_CTX_use_PrivateKey_file(context->ssl, options->private_key_file, SSL_FILETYPE_PEM) != 1 ||
-            SSL_CTX_check_private_key(context->ssl) != 1) status = ssl_error();
-        else status = THRIFT_OK;
-        SSL_CTX_set_default_passwd_cb_userdata(context->ssl, NULL);
+        status = load_identity(context->ssl, options);
+        if (status == THRIFT_OK && options->ca_file) {
+            status = require_clients(context->ssl, options->ca_file);
+            context->verifies_clients = status == THRIFT_OK;
+        }
     } else {
         SSL_CTX_set_verify(context->ssl, SSL_VERIFY_PEER, NULL);
         status = (options->ca_file ? SSL_CTX_load_verify_locations(context->ssl, options->ca_file, NULL) :
             SSL_CTX_set_default_verify_paths(context->ssl)) == 1 ? THRIFT_OK : ssl_error();
+        if (status == THRIFT_OK && options->certificate_file) status = load_identity(context->ssl, options);
     }
     if (status == THRIFT_OK) { *out = context; context = NULL; }
 done:
@@ -88,6 +115,33 @@ enum thrift_status thrift_tls_engine_create(struct thrift_tls_context *context, 
     engine->state = ssl;
     engine->output.limit = THRIFT_TLS_CIPHER_LIMIT;
     return THRIFT_OK;
+}
+enum thrift_status thrift_tls_engine_peer_subject(const struct thrift_tls_engine *engine, char *buffer, size_t size)
+{
+    X509 *certificate;
+    BIO *text;
+    enum thrift_status status = THRIFT_IO;
+    long length;
+    char *data = NULL;
+    if (!engine->state || SSL_get_verify_result(engine->state) != X509_V_OK) return THRIFT_INVALID;
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+    certificate = SSL_get1_peer_certificate(engine->state);
+#else
+    certificate = SSL_get_peer_certificate(engine->state); /* Same owned reference before 3.0. */
+#endif
+    if (!certificate) return THRIFT_INVALID;
+    text = BIO_new(BIO_s_mem());
+    if (!text) { X509_free(certificate); return THRIFT_NOMEM; }
+    /* RFC 2253 output escapes control and special characters. */
+    if (X509_NAME_print_ex(text, X509_get_subject_name(certificate), 0, XN_FLAG_RFC2253) >= 0) {
+        length = BIO_get_mem_data(text, &data);
+        if (length < 0 || !data) status = THRIFT_IO;
+        else if ((size_t)length >= size) status = THRIFT_LIMIT;
+        else { memcpy(buffer, data, (size_t)length); buffer[length] = 0; status = THRIFT_OK; }
+    }
+    BIO_free(text);
+    X509_free(certificate);
+    return status;
 }
 void thrift_tls_engine_destroy(struct thrift_tls_engine *engine)
 {

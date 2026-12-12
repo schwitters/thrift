@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent
 START = datetime(2020, 1, 1, tzinfo=timezone.utc)
 END = datetime(2040, 1, 1, tzinfo=timezone.utc)
 
-def identity(name, issuer=None, expired=False):
+def identity(name, issuer=None, expired=False, client=False):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
     ca = issuer is None
@@ -27,7 +27,9 @@ def identity(name, issuer=None, expired=False):
     cert = cert.add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False,
         key_encipherment=not ca, data_encipherment=False, key_agreement=False,
         key_cert_sign=ca, crl_sign=ca, encipher_only=False, decipher_only=False), True)
-    if not ca:
+    if client:
+        cert = cert.add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), False)
+    elif not ca:
         cert = cert.add_extension(x509.SubjectAlternativeName([
             x509.DNSName('localhost'), x509.IPAddress(ipaddress.ip_address('127.0.0.1'))]), False)
         cert = cert.add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), False)
@@ -46,3 +48,9 @@ for name, expired in [('server', False), ('expired', True)]:
         serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
     (ROOT / (name + '.pfx')).write_bytes(pkcs12.serialize_key_and_certificates(b'thrift-test', key,
         cert, [ca[1]], serialization.NoEncryption()))
+# Client identities for mutual TLS: one issued by the trusted test CA, one by the untrusted CA.
+for name, issuer in [('client', ca), ('other-client', other)]:
+    key, cert = identity('thrift-test-client', issuer, client=True)
+    (ROOT / (name + '.pem')).write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    (ROOT / (name + '-key.pem')).write_bytes(key.private_bytes(serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))

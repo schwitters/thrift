@@ -22,6 +22,10 @@ struct thrift_tls_socket {
     bool listener, connecting, closing, established;
 };
 bool thrift_tls_context_server(const struct thrift_tls_context *context);
+/* True for a server context that demands and verifies client certificates. */
+bool thrift_tls_context_verifies_clients(const struct thrift_tls_context *context);
+/* RFC 2253 subject of the verified peer certificate; THRIFT_INVALID without one. */
+enum thrift_status thrift_tls_engine_peer_subject(const struct thrift_tls_engine *engine, char *buffer, size_t size);
 enum thrift_status thrift_tls_engine_create(struct thrift_tls_context *context,
     const char *name, struct thrift_tls_engine *engine);
 void thrift_tls_engine_destroy(struct thrift_tls_engine *engine);
