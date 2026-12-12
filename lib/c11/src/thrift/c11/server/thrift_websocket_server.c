@@ -2,6 +2,7 @@
 #include <thrift/c11/server/thrift_websocket_server.h>
 #include "../transport/thrift_websocket_internal.h"
 #include "../thrift_log_internal.h"
+#include "thrift_http_access_internal.h"
 #include <civetweb.h>
 #include <limits.h>
 #include <stdatomic.h>
@@ -21,6 +22,7 @@ struct thrift_websocket_server {
     struct thrift_limits limits;
     bool custom_limits;
     atomic_bool ready;
+    struct thrift_http_access_state access;
     enum thrift_status (*process)(struct thrift_protocol *, void *);
     void *handler;
 };
@@ -107,6 +109,7 @@ static int begin_request(struct mg_connection *connection)
 {
     const struct mg_request_info *info = mg_get_request_info(connection);
     struct thrift_websocket_server *server;
+    int code;
     if (!info || !info->user_data) return reject_request(connection, HTTP_INTERNAL_ERROR);
     server = info->user_data;
     if (!atomic_load_explicit(&server->ready, memory_order_acquire))
@@ -123,6 +126,11 @@ static int begin_request(struct mg_connection *connection)
      * CivetWeb builds with experimental extension support. */
     if (mg_get_header(connection, "Sec-WebSocket-Extensions"))
         return reject_request(connection, HTTP_BAD_REQUEST);
+    /* Browsers do not apply the same-origin policy to WebSockets: the Origin and
+     * authentication checks must happen before the upgrade is accepted. */
+    code = thrift_http_access_check(&server->access, connection, true, NULL);
+    if (code)
+        return reject_request(connection, code);
     return 0;
 }
 static int quiet_log(const struct mg_connection *connection, const char *message)
@@ -246,6 +254,7 @@ static enum thrift_status start_server(const struct thrift_websocket_server_opti
         "request_timeout_ms", timeout, "websocket_timeout_ms", timeout,
         "enable_websocket_ping_pong", "no", NULL};
     size_t path_size;
+    enum thrift_status access_status;
     int count;
     if (!result) return THRIFT_INVALID;
     *result = NULL;
@@ -270,6 +279,8 @@ static enum thrift_status start_server(const struct thrift_websocket_server_opti
     server->process = process;
     server->handler = handler;
     if (options->limits) { server->limits = *options->limits; server->custom_limits = true; }
+    access_status = thrift_http_access_copy(options->access, &server->access);
+    if (access_status != THRIFT_OK) { thrift_websocket_server_stop(server); return access_status; }
     count = snprintf(timeout, sizeof(timeout), "%lu", (unsigned long)options->timeout_ms);
     if (count <= 0 || (size_t)count >= sizeof(timeout)) goto invalid;
     count = snprintf(workers, sizeof(workers), "%lu", (unsigned long)options->worker_count);
@@ -311,6 +322,7 @@ void thrift_websocket_server_stop(struct thrift_websocket_server *server)
     struct thrift_log_scope scope = thrift_log_begin(THRIFT_LOG_INFO, "websocket.server.stop", 0);
     if (server) {
         if (server->context) mg_stop(server->context);
+        thrift_http_access_clear(&server->access);
         free(server->path);
         free(server);
     }

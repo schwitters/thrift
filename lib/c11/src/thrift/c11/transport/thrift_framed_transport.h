@@ -12,8 +12,9 @@
 enum {
     /** @brief Largest payload the wire format can describe (signed 32-bit length). */
     THRIFT_FRAMED_MAX_FRAME_SIZE = 0x7fffffff,
-    /** @brief Default payload bound, matching the C++ TFramedTransport default (256 MiB). */
-    THRIFT_FRAMED_DEFAULT_MAX_FRAME_SIZE = 256 * 1024 * 1024
+    /** @brief Default payload bound: 16 MiB, the protocol's default per-message byte limit.
+     * A peer's 4-byte header can make the reader allocate up to this bound. */
+    THRIFT_FRAMED_DEFAULT_MAX_FRAME_SIZE = 16 * 1024 * 1024
 };
 
 /** @brief Opaque owned framing wrapper; exclusive access is required per instance. */
@@ -32,6 +33,11 @@ struct thrift_framed;
  * wait for a following message. Empty incoming frames are skipped, with a bound
  * on consecutive empty frames. Negative lengths are rejected as THRIFT_PROTOCOL
  * and lengths above max_frame_size as THRIFT_LIMIT.
+ *
+ * One frame carries one message: a flush while bytes of the current incoming
+ * frame are still unread returns THRIFT_PROTOCOL, so trailing data after a
+ * request or reply is rejected instead of being parsed as the next message.
+ * Use thrift_framed_unread() where no flush follows, as after oneway requests.
  *
  * Errors are sticky: after any I/O, limit or protocol failure every later call
  * returns the same status. Discard the wrapper and the connection afterwards.
@@ -56,4 +62,15 @@ enum thrift_status thrift_framed_create(struct thrift_transport underlying,
  * @param[in,out] framed Owned wrapper; NULL is a no-op.
  */
 void thrift_framed_destroy(struct thrift_framed *framed);
+/**
+ * @brief Number of bytes of the current incoming frame that were not read yet.
+ *
+ * Zero after a message that ended exactly at its frame boundary. The server
+ * helpers use this to reject trailing data after requests without a reply.
+ * @note Thread safety: synchronize access to shared mutable objects; independent objects may be used concurrently.
+ *
+ * @param[in] framed Wrapper to inspect; NULL yields 0.
+ * @return Unread payload bytes of the current frame.
+ */
+size_t thrift_framed_unread(const struct thrift_framed *framed);
 #endif

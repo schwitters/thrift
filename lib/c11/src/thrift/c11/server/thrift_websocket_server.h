@@ -6,6 +6,7 @@
 #ifndef THRIFT_WEBSOCKET_SERVER_H
 #define THRIFT_WEBSOCKET_SERVER_H
 #include <thrift/c11/protocol/thrift_protocol.h>
+#include <thrift/c11/server/thrift_http_access.h>
 /** @brief Owned listener and connection workers. */
 struct thrift_websocket_server;
 /** @brief Options copied or consumed during start. */
@@ -17,6 +18,10 @@ struct thrift_websocket_server_options {
     uint32_t worker_count; /**< Concurrent connection workers, from 1 through 64. */
     enum thrift_protocol_kind kind; /**< THRIFT_BINARY or THRIFT_COMPACT. */
     const struct thrift_limits *limits; /**< Optional copied protocol limits. */
+    /** @brief Optional access policy copied during start, checked before an upgrade is
+     * accepted; NULL applies the default, which rejects every upgrade carrying an
+     * Origin header, that is every browser (see thrift_http_access.h). */
+    const struct thrift_http_access *access;
 };
 /** @brief Initialize CivetWeb with WebSocket support before starting workers.
  * @note Serialize all CivetWeb lifecycle calls. An application already using

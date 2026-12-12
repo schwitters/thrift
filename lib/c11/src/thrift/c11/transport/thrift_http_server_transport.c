@@ -3,16 +3,48 @@
 #include "thrift_buffer_internal.h"
 #include <civetweb.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 
-enum { HTTP_BAD_REQUEST = 400, HTTP_PAYLOAD_TOO_LARGE = 413,
+enum { HTTP_OK = 200, HTTP_BAD_REQUEST = 400, HTTP_PAYLOAD_TOO_LARGE = 413,
        HTTP_INTERNAL_ERROR = 500, HTTP_COPY_SIZE = 8192 };
 struct thrift_http_server_transport {
     struct mg_connection *connection;
     struct thrift_buffer request, response;
     enum thrift_status error;
     bool finished;
+    const char *allowed_origin; /* Borrowed from the request; NULL sends no CORS headers. */
 };
+
+void thrift_http_server_transport_allow_origin(struct thrift_http_server_transport *transport,
+                                               const char *origin)
+{
+    if (transport)
+        transport->allowed_origin = origin;
+}
+
+/* mg_send_http_ok() cannot add headers, so the cross-origin reply mirrors it. */
+static int send_ok(struct thrift_http_server_transport *transport)
+{
+    enum { LENGTH_TEXT_SIZE = 32 };
+    char length[LENGTH_TEXT_SIZE];
+    int size;
+    if (!transport->allowed_origin)
+        return mg_send_http_ok(transport->connection, "application/x-thrift",
+                               (long long)transport->response.size);
+    size = snprintf(length, sizeof(length), "%llu", (unsigned long long)transport->response.size);
+    if (size <= 0 || (size_t)size >= sizeof(length))
+        return -1;
+    if (mg_response_header_start(transport->connection, HTTP_OK) != 0 ||
+        mg_response_header_add(transport->connection, "Cache-Control", "no-store", -1) != 0 ||
+        mg_response_header_add(transport->connection, "Access-Control-Allow-Origin", transport->allowed_origin, -1) != 0 ||
+        mg_response_header_add(transport->connection, "Vary", "Origin", -1) != 0 ||
+        mg_response_header_add(transport->connection, "Content-Type", "application/x-thrift", -1) != 0 ||
+        mg_response_header_add(transport->connection, "Content-Length", length, -1) != 0 ||
+        mg_response_header_send(transport->connection) != 0)
+        return -1;
+    return 0;
+}
 
 static enum thrift_status server_read(void *context, void *data, size_t size)
 {
@@ -114,8 +146,7 @@ enum thrift_status thrift_http_server_transport_finish(
             return THRIFT_IO;
         return process_status;
     }
-    if (mg_send_http_ok(transport->connection, "application/x-thrift",
-                        (long long)transport->response.size) < 0)
+    if (send_ok(transport) < 0)
         return THRIFT_IO;
     while (position < transport->response.size) {
         size_t size = transport->response.size - position;

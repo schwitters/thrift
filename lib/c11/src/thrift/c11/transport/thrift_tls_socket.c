@@ -72,7 +72,8 @@ enum thrift_status thrift_tls_accept(struct thrift_tls_socket *listener, uint32_
     if (!socket) { thrift_net_destroy(net); return THRIFT_NOMEM; }
     socket->context = listener->context; socket->net = net;
     status = initialize(socket, NULL, timeout_ms);
-    if (status != THRIFT_OK) { thrift_tls_socket_destroy(socket); return status; }
+    /* The TCP connection existed; failing to set it up is a shortage, not a listener error. */
+    if (status != THRIFT_OK) { thrift_tls_socket_destroy(socket); return status == THRIFT_NOMEM ? status : THRIFT_LIMIT; }
     *out = socket;
     return THRIFT_OK;
 }

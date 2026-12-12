@@ -2,14 +2,15 @@
 #include <thrift/c11/server/thrift_http_server.h>
 #include "../thrift_log_internal.h"
 #include <thrift/c11/transport/thrift_http_server_transport.h>
+#include "thrift_http_access_internal.h"
 #include <civetweb.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { HTTP_OK = 200, HTTP_BAD_REQUEST = 400, HTTP_NOT_FOUND = 404,
-       HTTP_METHOD_NOT_ALLOWED = 405, HTTP_PAYLOAD_TOO_LARGE = 413,
+enum { HTTP_OK = 200, HTTP_NO_CONTENT = 204, HTTP_BAD_REQUEST = 400, HTTP_NOT_FOUND = 404,
+       HTTP_METHOD_NOT_ALLOWED = 405, HTTP_PAYLOAD_TOO_LARGE = 413, HTTP_UNSUPPORTED_MEDIA_TYPE = 415,
        HTTP_INTERNAL_ERROR = 500, TIMEOUT_TEXT_SIZE = 16,
        LISTENING_PORT_OPTION_VALUE = 1, HTTP_WORKER_COUNT = 1, WORKER_TEXT_SIZE = 12 };
 struct thrift_http_server {
@@ -19,9 +20,44 @@ struct thrift_http_server {
     enum thrift_protocol_kind kind;
     struct thrift_limits limits;
     bool custom_limits;
+    struct thrift_http_access_state access;
     enum thrift_status (*process)(struct thrift_protocol *, void *);
     void *handler;
 };
+
+/* Thrift media types; none is a CORS "simple" type, so a browser cannot send
+ * one to another site without a preflight this server answers only for allowed
+ * origins. Parameters after ';' are ignored. */
+static bool thrift_content_type(const char *value)
+{
+    static const char *const types[] = {
+        "application/x-thrift", "application/vnd.apache.thrift.binary", "application/vnd.apache.thrift.compact"
+    };
+    size_t index, size = 0;
+    if (!value)
+        return false;
+    while (*value == ' ' || *value == '\t')
+        ++value;
+    while (value[size] && value[size] != ';' && value[size] != ' ' && value[size] != '\t')
+        ++size;
+    for (index = 0; index < sizeof(types) / sizeof(types[0]); ++index)
+        if (strlen(types[index]) == size && mg_strncasecmp(value, types[index], size) == 0)
+            return true;
+    return false;
+}
+
+static int send_preflight(struct mg_connection *connection, const char *origin)
+{
+    if (mg_response_header_start(connection, HTTP_NO_CONTENT) != 0 ||
+        mg_response_header_add(connection, "Access-Control-Allow-Origin", origin, -1) != 0 ||
+        mg_response_header_add(connection, "Access-Control-Allow-Methods", "POST", -1) != 0 ||
+        mg_response_header_add(connection, "Access-Control-Allow-Headers", "Content-Type, Authorization", -1) != 0 ||
+        mg_response_header_add(connection, "Vary", "Origin", -1) != 0 ||
+        mg_response_header_add(connection, "Content-Length", "0", -1) != 0 ||
+        mg_response_header_send(connection) != 0)
+        return HTTP_INTERNAL_ERROR;
+    return HTTP_NO_CONTENT;
+}
 
 static enum thrift_status thrift_http_server_library_init_impl(void)
 {
@@ -71,18 +107,30 @@ static int handle_request_impl(struct mg_connection *connection)
     struct thrift_transport transport = {0};
     struct thrift_protocol protocol;
     enum thrift_status status;
+    const char *origin = NULL;
+    bool preflight;
+    int code;
     if (!info || !info->user_data)
         return send_error(connection, HTTP_INTERNAL_ERROR);
     server = info->user_data;
     if (!info->local_uri || strcmp(info->local_uri, server->path))
         return send_error(connection, HTTP_NOT_FOUND);
+    preflight = info->request_method && !strcmp(info->request_method, "OPTIONS");
+    code = thrift_http_access_check(&server->access, connection, !preflight, &origin);
+    if (code)
+        return send_error(connection, code);
+    if (preflight && origin)
+        return send_preflight(connection, origin);
     if (!info->request_method || strcmp(info->request_method, "POST"))
         return send_error(connection, HTTP_METHOD_NOT_ALLOWED);
+    if (!thrift_content_type(mg_get_header(connection, "Content-Type")))
+        return send_error(connection, HTTP_UNSUPPORTED_MEDIA_TYPE);
     status = thrift_http_server_transport_create(connection, server->max_body_size,
                                                      &http, &transport);
     if (status != THRIFT_OK)
         return send_error(connection, status == THRIFT_LIMIT ? HTTP_PAYLOAD_TOO_LARGE :
                           status == THRIFT_NOMEM ? HTTP_INTERNAL_ERROR : HTTP_BAD_REQUEST);
+    thrift_http_server_transport_allow_origin(http, origin);
     status = thrift_protocol_init_kind(&protocol, transport, server->kind);
     if (status == THRIFT_OK) {
         if (server->custom_limits) {
@@ -121,6 +169,7 @@ static enum thrift_status thrift_http_server_start_impl(
     const char *settings[] = {"listening_ports", NULL, "num_threads", workers,
         "request_timeout_ms", timeout, "enable_keep_alive", "yes", NULL};
     size_t path_size;
+    enum thrift_status access_status;
     int count;
     if (!result)
         return THRIFT_INVALID;
@@ -150,6 +199,11 @@ static enum thrift_status thrift_http_server_start_impl(
     if (options->limits) {
         server->limits = *options->limits;
         server->custom_limits = true;
+    }
+    access_status = thrift_http_access_copy(options->access, &server->access);
+    if (access_status != THRIFT_OK) {
+        thrift_http_server_stop(server);
+        return access_status;
     }
     count = snprintf(timeout, sizeof(timeout), "%lu", (unsigned long)options->timeout_ms);
     if (count < 0 || (size_t)count >= sizeof(timeout)) {
@@ -201,6 +255,7 @@ static void thrift_http_server_stop_impl(struct thrift_http_server *server)
         return;
     if (server->context)
         mg_stop(server->context);
+    thrift_http_access_clear(&server->access);
     free(server->path);
     free(server);
 }

@@ -82,6 +82,9 @@ static enum thrift_status serve_connection_impl(
     for (i = 0; status == THRIFT_OK && (!request_count || i < request_count); ++i) {
         boundary.started = false;
         status = process(&protocol, handler);
+        /* Oneway requests are not followed by a flush that would catch this. */
+        if (status == THRIFT_OK && thrift_framed_unread(framed))
+            status = THRIFT_PROTOCOL;
         if (!request_count && status == THRIFT_EOF && boundary.clean_end) {
             status = THRIFT_OK; /* Peer closed between requests. */
             break;

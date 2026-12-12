@@ -7,6 +7,7 @@
 #ifndef THRIFT_HTTP_SERVER_H
 #define THRIFT_HTTP_SERVER_H
 #include <thrift/c11/processor/thrift_processor.h>
+#include <thrift/c11/server/thrift_http_access.h>
 
 /** @brief Opaque owned CivetWeb server; stop joins its worker before freeing it. */
 struct thrift_http_server;
@@ -42,6 +43,14 @@ struct thrift_http_server_options {
     /** @brief Optional borrowed protocol limits copied during start; NULL uses defaults.
      */
     const struct thrift_limits *limits;
+    /** @brief Optional access policy copied during start; NULL applies the default,
+     * which rejects every request carrying an Origin header (see thrift_http_access.h).
+     * Requests must also use Content-Type application/x-thrift (or the
+     * application/vnd.apache.thrift.binary / .compact types), which browsers cannot
+     * send cross-site without a preflight. For allowed origins the server answers
+     * CORS preflights and adds Access-Control-Allow-Origin to replies.
+     */
+    const struct thrift_http_access *access;
 };
 
 /**

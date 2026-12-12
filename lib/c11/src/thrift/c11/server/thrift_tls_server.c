@@ -7,7 +7,7 @@
 #include <string.h>
 
 enum connection_phase { TLS_HANDSHAKE, FRAME_HEADER, FRAME_BODY, JOB_WAIT, JOB_RUN, FRAME_REPLY };
-enum { TLS_CONNECTION_LIMIT = 4096 };
+enum { TLS_CONNECTION_LIMIT = 4096, TLS_ACCEPT_BACKOFF_MS = 100 };
 struct tls_connection {
     struct thrift_tls_server *server;
     struct thrift_tls_socket *socket;
@@ -29,6 +29,7 @@ struct thrift_tls_server {
     enum thrift_status (*process)(struct thrift_protocol *, void *);
     void *handler;
     size_t next_job;
+    uint64_t accept_resume; /* No accept before this time after a resource shortage. */
 };
 static enum thrift_status request_read(void *context, void *data, size_t size)
 {
@@ -172,12 +173,25 @@ static void service_connection(struct tls_connection *connection, uint64_t now)
 static enum thrift_status accept_connections(struct thrift_tls_server *server, uint64_t now)
 {
     size_t index;
+    if (now < server->accept_resume) return THRIFT_OK;
     for (index = 0; index < server->options.max_connections; ++index) {
         struct tls_connection *connection = &server->connections[index];
         enum thrift_status status;
         if (connection->socket != NULL || connection->phase == JOB_RUN) continue;
         status = thrift_tls_accept(server->listener, server->options.timeout_ms, &connection->socket);
         if (status == THRIFT_AGAIN) return THRIFT_OK;
+        if (status == THRIFT_LIMIT || status == THRIFT_NOMEM) {
+            /* Out of descriptors or memory: keep serving existing connections and
+             * stop polling the listener briefly, so a still-pending connection
+             * does not turn the reactor into a busy loop. */
+            const struct thrift_log_event event = {
+                THRIFT_LOG_WARNING, THRIFT_LOG_END, "tls.server.accept", status, 0, NULL, 0,
+                "resource shortage, accepting paused"
+            };
+            thrift_log_write(&event);
+            server->accept_resume = now + TLS_ACCEPT_BACKOFF_MS;
+            return THRIFT_OK;
+        }
         if (status != THRIFT_OK) return status;
         connection->server = server;
         connection->phase = TLS_HANDSHAKE;
@@ -239,9 +253,11 @@ enum thrift_status thrift_tls_server_poll(struct thrift_tls_server *server, uint
         server->polls[count].socket = connection->socket;
         server->polls[count++].events = thrift_tls_interest(connection->socket);
     }
-    if (vacancy) {
+    if (vacancy && now >= server->accept_resume) {
         server->polls[count].socket = server->listener;
         server->polls[count++].events = THRIFT_TLS_READ;
+    } else if (vacancy && server->accept_resume - now < timeout_ms) {
+        timeout_ms = (uint32_t)(server->accept_resume - now);
     }
     return thrift_tls_poll(server->polls, count, timeout_ms);
 }

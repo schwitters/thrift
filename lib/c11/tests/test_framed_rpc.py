@@ -214,6 +214,19 @@ def main():
             truncations = [message[:len(message) // 2]]
             if framing == "framed":
                 truncations.append(message[:FRAME_HEADER.size // 2])
+            if framing == "framed":
+                # Two messages in one frame: the second must not be processed.
+                first, second = (encoded_call(REQUEST_SEQUENCE + index)[FRAME_HEADER.size:] for index in range(2))
+                with server(command, expect_success=False) as port:
+                    with socket.create_connection((LOOPBACK, int(port)), NETWORK_TIMEOUT_SECONDS) as raw:
+                        raw.settimeout(NETWORK_TIMEOUT_SECONDS)
+                        try:
+                            raw.sendall(FRAME_HEADER.pack(len(first) + len(second)) + first + second)
+                            reply = raw.recv(FRAME_HEADER.size)
+                        except (BrokenPipeError, ConnectionResetError):
+                            reply = b""
+                        if reply:
+                            raise RuntimeError("Server replied to a frame with trailing data")
             for truncated in truncations:
                 with server(command, expect_success=False) as port:
                     with socket.create_connection((LOOPBACK, int(port)), NETWORK_TIMEOUT_SECONDS) as raw:

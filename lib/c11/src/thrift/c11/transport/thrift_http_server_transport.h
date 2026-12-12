@@ -52,4 +52,15 @@ enum thrift_status thrift_http_server_transport_finish(
  * @param[in,out] transport Owned request transport; NULL is a no-op.
  */
 void thrift_http_server_transport_destroy(struct thrift_http_server_transport *transport);
+/**
+ * @brief Mark the request's Origin as allowed for a cross-origin reply.
+ *
+ * A successful reply then carries Access-Control-Allow-Origin with this value and
+ * Vary: Origin. The HTTP server calls this after its access policy admitted the
+ * Origin; custom CivetWeb handlers must validate the value themselves first.
+ * @param[in,out] transport Live transport before finish; NULL is a no-op.
+ * @param[in] origin Borrowed validated Origin header value that outlives finish, or NULL for none.
+ */
+void thrift_http_server_transport_allow_origin(struct thrift_http_server_transport *transport,
+                                               const char *origin);
 #endif

@@ -114,8 +114,20 @@ requests are rejected; this server exposes no static-file handler.
 
 The listener provides `ws://`. Use a TLS/authentication reverse proxy for `wss://`
 server deployments. The client itself supports `wss://`, including a private CA.
-Native server TLS, Origin policies, JWT verification, compression extensions and
-WebSocket text/JSON payloads are not implemented by these APIs. The server rejects
+Native server TLS, JWT verification, compression extensions and
+WebSocket text/JSON payloads are not implemented by these APIs.
+
+Browsers do not apply the same-origin policy to WebSockets and attach the calling
+page's `Origin` to every upgrade. The server therefore checks its access policy
+(`options.access`, see `server/thrift_http_access.h`) before accepting an upgrade.
+Without a policy every upgrade that carries an `Origin` header is rejected with
+403, so no web page can reach the server; non-browser clients, which send no
+`Origin`, still connect. To serve a browser application, list its exact origins
+in `allowed_origins` and authenticate in the `authorize` callback, which sees the
+`Authorization` header, `Origin`, `Host` and peer address and answers 401 unless
+it returns `THRIFT_OK`. `require_origin` turns away clients without `Origin`, and
+`allowed_hosts` restricts the `Host` header. Rejections are logged as
+`http.access` warnings without request content. The server rejects
 extension requests rather than enabling a dependency's experimental compression.
 
 ### CivetWeb framing boundary

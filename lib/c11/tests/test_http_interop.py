@@ -83,7 +83,8 @@ def check_server(executable, kind, multiplexed):
             reply.readStructEnd()
             reply.readMessageEnd()
         # A complete RPC followed by garbage must not be committed as HTTP 200.
-        connection.request("POST", "/rpc", body("inherited", 1) + b"garbage")
+        connection.request("POST", "/rpc", body("inherited", 1) + b"garbage",
+                           {"Content-Type": "application/x-thrift"})
         response = connection.getresponse()
         assert response.status == HTTPStatus.BAD_REQUEST
         response.read()

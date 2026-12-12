@@ -16,6 +16,15 @@ static enum thrift_status net_error(int error)
     thrift_log_native("winsock", error);
     return error == WSAENOBUFS ? THRIFT_NOMEM : THRIFT_IO;
 }
+/* Errors of one pending connection or a temporary shortage leave the listener usable. */
+static enum thrift_status accept_error(int error)
+{
+    if (error == WSAEWOULDBLOCK || error == WSAEINTR) return THRIFT_AGAIN;
+    thrift_log_native("winsock", error);
+    if (error == WSAEMFILE || error == WSAENOBUFS) return THRIFT_LIMIT;
+    if (error == WSAECONNRESET || error == WSAECONNABORTED || error == WSAENETDOWN) return THRIFT_AGAIN;
+    return THRIFT_IO;
+}
 static enum thrift_status configure(SOCKET fd)
 {
     u_long enabled = 1;
@@ -88,7 +97,7 @@ enum thrift_status thrift_net_accept(struct thrift_net *listener, struct thrift_
     if (saved) return net_error(saved);
     fd = accept(listener->fd, NULL, NULL);
     saved = WSAGetLastError();
-    if (fd == INVALID_SOCKET) { cleanup_winsock(); return net_error(saved); }
+    if (fd == INVALID_SOCKET) { cleanup_winsock(); return accept_error(saved); }
     net = calloc(1, sizeof(*net));
     if (!net) { if (closesocket(fd) != 0) thrift_log_native("winsock", WSAGetLastError()); cleanup_winsock(); return THRIFT_NOMEM; }
     net->fd = fd;

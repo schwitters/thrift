@@ -62,9 +62,13 @@ static int raw_request(const char *url, const char *method, const char *body,
     struct curl_slist *headers = NULL;
     long status;
     CHECK(curl);
+    /* The server only accepts Thrift media types; these requests probe later checks. */
+    headers = curl_slist_append(NULL, "Content-Type: application/x-thrift");
+    CHECK(headers);
     if (chunked) {
-        headers = curl_slist_append(NULL, "Transfer-Encoding: chunked");
-        CHECK(headers);
+        struct curl_slist *next = curl_slist_append(headers, "Transfer-Encoding: chunked");
+        CHECK(next);
+        headers = next;
     }
     CHECK(curl_easy_setopt(curl, CURLOPT_URL, url) == CURLE_OK);
     CHECK(curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers) == CURLE_OK);
@@ -83,7 +87,7 @@ static int raw_request(const char *url, const char *method, const char *body,
 static int run(enum thrift_protocol_kind kind, bool multiplexed)
 {
     struct handler_context handler = {0};
-    struct thrift_http_server_options server_options = {"127.0.0.1:0", "/rpc", BODY_LIMIT, TIMEOUT_MS, kind, NULL};
+    struct thrift_http_server_options server_options = {"127.0.0.1:0", "/rpc", BODY_LIMIT, TIMEOUT_MS, kind, NULL, NULL};
     struct thrift_http_client_options client_options = {NULL, BODY_LIMIT, TIMEOUT_MS, NULL};
     struct thrift_http_server *server = NULL;
     struct thrift_http_client *client = NULL;
@@ -145,7 +149,7 @@ static int serve_peer(const char *kind_name, const char *mux_name)
     struct handler_context handler = {0};
     struct thrift_http_server *server = NULL;
     struct thrift_http_server_options options = {"127.0.0.1:0", "/rpc", BODY_LIMIT,
-        TIMEOUT_MS, THRIFT_BINARY, NULL};
+        TIMEOUT_MS, THRIFT_BINARY, NULL, NULL};
     uint16_t port;
     options.kind = strcmp(kind_name, "compact") ? THRIFT_BINARY : THRIFT_COMPACT;
     handler.multiplexed = !strcmp(mux_name, "mux");

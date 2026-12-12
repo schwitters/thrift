@@ -22,6 +22,24 @@ static enum thrift_status net_error(int error)
     thrift_log_native("errno", error);
     return error == ENOMEM || error == ENOBUFS ? THRIFT_NOMEM : THRIFT_IO;
 }
+/* accept() also reports errors that belong to one pending connection or to a
+ * temporary shortage, neither of which means the listener is broken. */
+static enum thrift_status accept_error(int error)
+{
+    if (error == EAGAIN || error == EWOULDBLOCK || error == EINTR) return THRIFT_AGAIN;
+    thrift_log_native("errno", error);
+    if (error == EMFILE || error == ENFILE || error == ENOBUFS || error == ENOMEM) return THRIFT_LIMIT;
+    if (error == ECONNABORTED || error == EPROTO || error == ENETDOWN || error == ENOPROTOOPT ||
+        error == EHOSTUNREACH || error == ENETUNREACH || error == EPERM
+#ifdef EHOSTDOWN
+        || error == EHOSTDOWN
+#endif
+#ifdef ENONET
+        || error == ENONET
+#endif
+        ) return THRIFT_AGAIN; /* The failed connection is gone; later ones are unaffected. */
+    return THRIFT_IO;
+}
 static enum thrift_status configure(int fd)
 {
     int flags = fcntl(fd, F_GETFL, 0);
@@ -81,7 +99,7 @@ enum thrift_status thrift_net_accept(struct thrift_net *listener, struct thrift_
     struct thrift_net *net;
     enum thrift_status status;
     *out = NULL;
-    if (fd < 0) return net_error(saved);
+    if (fd < 0) return accept_error(saved);
     net = calloc(1, sizeof(*net));
     if (!net) { if (close(fd) != 0) thrift_log_native("errno", errno); return THRIFT_NOMEM; }
     net->fd = fd;

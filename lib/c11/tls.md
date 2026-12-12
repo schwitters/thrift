@@ -45,6 +45,14 @@ worker queuing, processing and sending the reply. A timed-out running handler
 retains its slot until it returns, but its socket closes immediately. Destruction
 joins the workers; application handlers must eventually return.
 
+Running out of file descriptors or memory while accepting does not end the
+reactor: `thrift_tls_server_poll()` logs a `tls.server.accept` warning, keeps
+serving established connections and stops polling the listener for 100 ms, so a
+connection left in the backlog cannot spin the loop. Connections that fail while
+still queued are dropped silently. Keep `max_connections` below the process's
+descriptor limit; the server does not authenticate clients at the TLS layer
+(no client certificates), so any peer can occupy a slot until its deadline.
+
 The current readiness backends use POSIX `poll` / Windows `WSAPoll`, with a
 10 ms maximum wait quantum to observe worker completions. This avoids a thread
 per connection but is not an epoll/IOCP implementation or a performance claim.

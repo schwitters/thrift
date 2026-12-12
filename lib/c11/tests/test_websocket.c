@@ -91,7 +91,7 @@ static int run_server(enum thrift_protocol_kind kind, bool multiplexed, bool pee
 {
     struct handler_context handler = {0};
     struct thrift_websocket_server_options options = {
-        "127.0.0.1:0", "/rpc", MESSAGE_LIMIT, TIMEOUT_MS, WORKER_COUNT, kind, NULL};
+        "127.0.0.1:0", "/rpc", MESSAGE_LIMIT, TIMEOUT_MS, WORKER_COUNT, kind, NULL, NULL};
     struct thrift_websocket_server *server = NULL;
     uint16_t port;
     char url[URL_CAPACITY];
@@ -146,7 +146,7 @@ cleanup:
 static int validation(void)
 {
     struct thrift_websocket_client_options client_options = {"file:///invalid", MESSAGE_LIMIT, TIMEOUT_MS, NULL, NULL};
-    struct thrift_websocket_server_options server_options = {"127.0.0.1:0", "/rpc", MESSAGE_LIMIT, TIMEOUT_MS, WORKER_COUNT, THRIFT_BINARY, NULL};
+    struct thrift_websocket_server_options server_options = {"127.0.0.1:0", "/rpc", MESSAGE_LIMIT, TIMEOUT_MS, WORKER_COUNT, THRIFT_BINARY, NULL, NULL};
     struct thrift_websocket_client *client = NULL;
     struct thrift_websocket_server *server = NULL;
     struct thrift_transport transport = {0};

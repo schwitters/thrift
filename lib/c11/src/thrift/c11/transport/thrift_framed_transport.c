@@ -125,6 +125,9 @@ static enum thrift_status framed_flush_impl(struct thrift_framed *framed)
 {
     if (framed->error != THRIFT_OK)
         return framed->error;
+    /* One message per frame: unread input at a message end is trailing data. */
+    if (framed->input.position != framed->input.size)
+        return framed->error = THRIFT_PROTOCOL;
     if (framed->output.size) {
         /* write() only creates output together with the header and a nonempty
          * payload, and the buffer limit bounds the payload to max_frame_size. */
@@ -185,6 +188,11 @@ enum thrift_status thrift_framed_create(struct thrift_transport underlying,
     enum thrift_status status = thrift_framed_create_impl(underlying, max_frame_size, result, transport);
     thrift_log_end(scope, status);
     return status;
+}
+
+size_t thrift_framed_unread(const struct thrift_framed *framed)
+{
+    return framed ? framed->input.size - framed->input.position : 0;
 }
 
 void thrift_framed_destroy(struct thrift_framed *framed)

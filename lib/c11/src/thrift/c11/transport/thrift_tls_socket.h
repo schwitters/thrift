@@ -57,6 +57,9 @@ enum thrift_status thrift_tls_listen(struct thrift_tls_context *context,
     const char *address, uint16_t port, struct thrift_tls_socket **out);
 /** @brief Accept without waiting; AGAIN means no pending connection.
  * Each accepted connection has its own positive TCP/TLS handshake deadline.
+ * THRIFT_LIMIT or THRIFT_NOMEM report a temporary shortage (descriptors, memory):
+ * the listener stays usable, retry after a pause. A connection that failed while
+ * still queued is dropped and reported as AGAIN.
  * @param listener Live server listener requiring exclusive access.
  * @param timeout_ms Milliseconds, bounded by INT_MAX; connection deadlines must be positive.
  * @param out Required output receiving a newly owned handle; cleared on failure.

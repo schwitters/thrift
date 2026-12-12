@@ -742,13 +742,17 @@ a row per read before `THRIFT_LIMIT`.
 
 The maximum frame size bounds both directions. It must be positive and at most
 `THRIFT_FRAMED_MAX_FRAME_SIZE` (2^31 - 1, the signed wire limit);
-`THRIFT_FRAMED_DEFAULT_MAX_FRAME_SIZE` is 256 MiB like the C++ default. A
+`THRIFT_FRAMED_DEFAULT_MAX_FRAME_SIZE` is 16 MiB, the protocol's default message limit
+(the C++ default is 256 MiB; raise both limits together for larger messages). A
 negative wire length returns `THRIFT_PROTOCOL`, an oversized one `THRIFT_LIMIT`,
 and a payload write past the bound `THRIFT_LIMIT`. An unframed peer is therefore
 rejected rather than misparsed: versioned Binary and Compact messages begin with
 a byte that reads as a negative length. Any failure poisons the wrapper; discard
 it together with the connection. Destroy releases buffers and never flushes or
-closes the borrowed transport. Framing composes with multiplexing and with the
+closes the borrowed transport. One frame carries exactly one message: a flush
+while part of the current incoming frame is unread returns `THRIFT_PROTOCOL`, and
+the server helpers also check `thrift_framed_unread()` after requests without a
+reply, so trailing data is never parsed as a further message. Framing composes with multiplexing and with the
 Zstd wrapper; the peer must use the same stack in the same order.
 
 On the server side, `thrift_server_serve_framed()` behaves like
@@ -787,6 +791,30 @@ The daemon admits only the test's own UID through a peer policy (see
 UID must reject the Rust client before any request. The socket also lives in a
 mode 0700 directory, as a deployment should restrict it through directory
 permissions and group.
+
+## Verification
+
+`-DTHRIFT_C11_VERIFY=ON` adds tests labelled `c11_verify`
+(`ctest --test-dir <build> -L c11_verify`). Combine it with
+`-DTHRIFT_C11_SANITIZERS=ON -DCMAKE_BUILD_TYPE=Debug`, because the first two only
+detect memory errors through the sanitizers:
+
+- `thrift_c11_verify_fuzz` mutates valid requests of the generated fixture service
+  (Binary/Compact, multiplexed, framed with forged lengths) and feeds them to the
+  server dispatch. The run is deterministic; `THRIFT_C11_FUZZ_ITERATIONS` sets its
+  length (default 200000).
+- `thrift_c11_verify_alloc_failures` runs one RPC on the server and on the client
+  once per allocation, with exactly that allocation failing, and requires a clean
+  `THRIFT_NOMEM` (or an application exception when the handler failed) without
+  leaks. It uses the linker's `--wrap` and is built with GNU ld or lld only.
+- `thrift_c11_verify_cbmc_*` model-check `thrift_alloc()`, the internal buffer,
+  list/map growth and owned byte strings with [CBMC](https://www.cprover.org/cbmc/)
+  when `cbmc` is installed: all inputs within small bounds, `malloc` failing at
+  any call, checking bounds, pointers, leaks, exact budget accounting and that
+  failures leave sizes and budgets unchanged. This is bounded verification, not a
+  proof for all sizes.
+
+The fuzz and allocation-failure tests need `THRIFT_C11_COMPILER`.
 
 ## Limits and error handling
 
@@ -952,6 +980,33 @@ Both Content-Length and chunked request bodies are bounded. Successful oneway ca
 send HTTP 200 with an empty body. Other paths and methods are rejected; no static
 files are served. The built-in server is HTTP only. It follows the C++
 `THttpClient`/`THttpServer` POST/body semantics, without their permissive CORS policy.
+
+#### Access policy
+
+Requests must use `Content-Type: application/x-thrift` (or
+`application/vnd.apache.thrift.binary` / `.compact`); anything else gets 415.
+Browsers cannot send these types to another site without a CORS preflight, which
+closes the cross-site POST path that `text/plain` would leave open. The HTTP and
+WebSocket servers share `struct thrift_http_access` (`server/thrift_http_access.h`,
+passed as `options.access`):
+
+- **Default (NULL):** requests carrying an `Origin` header get 403; requests
+  without one, as sent by Thrift clients outside a browser, are served.
+- **`allowed_origins`:** exact origins such as `https://admin.example` that may
+  call the server. For them the HTTP server answers preflights and adds
+  `Access-Control-Allow-Origin`/`Vary: Origin` to replies. `require_origin`
+  additionally rejects requests without `Origin`.
+- **`allowed_hosts`:** exact `Host` values; others get 403, which also stops DNS
+  rebinding for requests without `Origin`.
+- **`authorize`:** callback receiving method, path, `Host`, `Origin`,
+  `Authorization` and the peer address before a body is read or an upgrade is
+  accepted; any status other than `THRIFT_OK` answers 401. It runs on worker
+  threads. Preflights are answered without it, since browsers send no credentials
+  with them.
+
+A repeated `Host`, `Origin` or `Authorization` header gets 400. Rejections are
+logged as `http.access` warnings with a fixed reason and no request content.
+`tests/test_http_access.py` covers the policy for both servers.
 
 Optional tests cover independent libzstd encoding/decoding, checksums, every
 truncation of a frame, size limits, repeated HTTP RPCs, Oneway/application errors,

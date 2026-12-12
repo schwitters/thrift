@@ -159,6 +159,35 @@ static int hostile_frames(void)
     return EXIT_SUCCESS;
 }
 
+/* One frame carries one message: trailing bytes are rejected, not reinterpreted. */
+static int trailing_data(void)
+{
+    uint8_t wire[WIRE_SIZE], decoded[FRAME_LIMIT];
+    struct thrift_memory memory;
+    struct thrift_transport underlying, transport;
+    struct thrift_framed *framed = NULL;
+    memcpy(wire, first_frame, sizeof(first_frame));
+    CHECK(thrift_memory_init(&memory, wire, sizeof(wire), sizeof(first_frame), &underlying) == THRIFT_OK);
+    CHECK(thrift_framed_create(underlying, FRAME_LIMIT, &framed, &transport) == THRIFT_OK);
+    CHECK(thrift_framed_unread(framed) == 0 && thrift_framed_unread(NULL) == 0);
+    CHECK(transport.read(transport.context, decoded, SPLIT_OFFSET) == THRIFT_OK);
+    CHECK(thrift_framed_unread(framed) == sizeof(first_frame) - HEADER_SIZE - SPLIT_OFFSET);
+    /* Replying (or sending the next request) with unread input fails and sends nothing. */
+    CHECK(transport.write(transport.context, "x", 1) == THRIFT_OK);
+    CHECK(transport.flush(transport.context) == THRIFT_PROTOCOL);
+    CHECK(memory.size == sizeof(first_frame));
+    CHECK(transport.read(transport.context, decoded, 1) == THRIFT_PROTOCOL); /* Sticky. */
+    thrift_framed_destroy(framed);
+    /* A fully consumed frame flushes normally. */
+    memory.position = 0;
+    CHECK(thrift_framed_create(underlying, FRAME_LIMIT, &framed, &transport) == THRIFT_OK);
+    CHECK(transport.read(transport.context, decoded, sizeof(first_frame) - HEADER_SIZE) == THRIFT_OK);
+    CHECK(thrift_framed_unread(framed) == 0);
+    CHECK(transport.flush(transport.context) == THRIFT_OK);
+    thrift_framed_destroy(framed);
+    return EXIT_SUCCESS;
+}
+
 static int invalid_arguments(void)
 {
     uint8_t wire[HEADER_SIZE];
@@ -190,7 +219,7 @@ static int invalid_arguments(void)
 
 int main(void)
 {
-    if (write_frames() || read_frames() || hostile_frames() || invalid_arguments())
+    if (write_frames() || read_frames() || hostile_frames() || trailing_data() || invalid_arguments())
         return EXIT_FAILURE;
     return EXIT_SUCCESS;
 }
