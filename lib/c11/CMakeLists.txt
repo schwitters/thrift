@@ -16,6 +16,17 @@ option(THRIFT_C11_HTTP_SERVER "Enable CivetWeb HTTP server" OFF)
 option(THRIFT_C11_WEBSOCKET_CLIENT "Enable libcurl WebSocket client" OFF)
 option(THRIFT_C11_WEBSOCKET_SERVER "Enable CivetWeb WebSocket server" OFF)
 option(THRIFT_C11_EXAMPLES "Build generated C11 client/server examples" OFF)
+# Tests default to ON only when lib/c11 is the top-level project or is built from
+# the Thrift repository root, not when a consumer pulls it in with FetchContent or
+# add_subdirectory and merely inherits BUILD_TESTING.
+get_filename_component(thrift_c11_repository_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR OR
+   CMAKE_SOURCE_DIR STREQUAL thrift_c11_repository_root)
+    set(thrift_c11_tests_default ON)
+else()
+    set(thrift_c11_tests_default OFF)
+endif()
+option(THRIFT_C11_TESTS "Build and register the C11 runtime tests (also requires BUILD_TESTING)" ${thrift_c11_tests_default})
 option(THRIFT_C11_RUST_INTEROP "Build the Rust client / C11 Unix-socket daemon interoperability test (needs cargo)" OFF)
 option(THRIFT_C11_SANITIZERS "Enable address and undefined behavior sanitizers" OFF)
 option(THRIFT_C11_WERROR "Treat C11 warnings as errors" OFF)
@@ -48,9 +59,11 @@ else()
     target_sources(thrift_c11 PRIVATE src/thrift/c11/transport/thrift_socket_posix.c
         src/thrift/c11/thrift_log_posix.c)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        target_sources(thrift_c11 PRIVATE src/thrift/c11/transport/thrift_peer_credentials_linux.c)
+        target_sources(thrift_c11 PRIVATE src/thrift/c11/transport/thrift_peer_credentials_linux.c
+            src/thrift/c11/transport/thrift_socket_cloexec_linux.c)
     else()
-        target_sources(thrift_c11 PRIVATE src/thrift/c11/transport/thrift_peer_credentials_stub.c)
+        target_sources(thrift_c11 PRIVATE src/thrift/c11/transport/thrift_peer_credentials_stub.c
+            src/thrift/c11/transport/thrift_socket_cloexec_posix.c)
     endif()
 endif()
 # Match the generator's identifier/file-stem normalization.
@@ -290,7 +303,7 @@ write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/thrift_c11ConfigVer
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/thrift_c11Config.cmake
     ${CMAKE_CURRENT_BINARY_DIR}/thrift_c11ConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/thrift_c11)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND THRIFT_C11_TESTS)
     add_subdirectory(tests)
 endif()
 

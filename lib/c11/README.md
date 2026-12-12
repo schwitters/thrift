@@ -166,6 +166,13 @@ The repository-level options are `WITH_C11`, `BUILD_C11`, and
 set `THRIFT_C11_COMPILER` to enable generator tests and examples. It must be a
 **host** executable, including during cross compilation.
 
+Projects can also embed the runtime with `add_subdirectory(lib/c11)` or
+`FetchContent` (`SOURCE_SUBDIR lib/c11`) and link `thrift::c11`. Its tests are
+then not built or registered in the embedding project's CTest suite, even when
+that project enables `BUILD_TESTING`: `THRIFT_C11_TESTS` defaults to ON only
+when `lib/c11` is the top-level project or is built from the Thrift repository
+root. Set `-DTHRIFT_C11_TESTS=ON` to include them anyway.
+
 For ASan, UBSan and leak checking on Linux, add
 `-DTHRIFT_C11_SANITIZERS=ON -DCMAKE_BUILD_TYPE=Debug` to a separate build directory.
 The sanitizer flags propagate to generated code, tests and examples.
@@ -668,6 +675,42 @@ connect itself. The query is implemented for Linux; other POSIX systems use a
 stub that returns `THRIFT_IO`. `tests/test_unix_peer_posix.c` covers queries and
 policies.
 
+### Daemon operation
+
+`thrift_socket_accept()` returns `THRIFT_INTERRUPTED` when a signal handler
+installed without `SA_RESTART` interrupts the wait, so a `SIGTERM`/`SIGINT`
+handler that only sets a flag ends a blocking accept; reads and writes on a
+connection still retry after signals and are bounded by their timeouts. A
+listener timeout from `thrift_socket_timeout()` makes accept return
+`THRIFT_TIMEOUT` periodically as well. All POSIX sockets (TCP and Unix,
+listeners, clients and accepted connections) are close-on-exec, so helper
+programs a daemon starts with `exec()` do not inherit them; Linux sets the flag
+atomically with `SOCK_CLOEXEC` and `accept4()`, other POSIX systems right after
+creation with `fcntl()`.
+
+`thrift_server_serve_connection()` serves an already accepted connection and
+leaves closing it to the caller, which keeps a daemon's accept loop short:
+
+```c
+while (!stop_requested) {
+    status = thrift_socket_accept(listener, &client);
+    if (status != THRIFT_OK)
+        continue; /* THRIFT_INTERRUPTED, THRIFT_TIMEOUT or THRIFT_PERMISSION_DENIED */
+    status = thrift_server_serve_connection(client, process, &handler, 0, timeout_ms,
+                                            THRIFT_COMPACT, THRIFT_FRAMED_DEFAULT_MAX_FRAME_SIZE);
+    thrift_socket_close(client);
+}
+```
+
+A `request_count` of 0, accepted by all server helpers, serves requests until
+the client closes the connection between two messages, which counts as success.
+Closing inside a message or frame header still returns `THRIFT_EOF`. Because the
+per-operation timeout also bounds the wait for the next request, an idle client
+is dropped with `THRIFT_TIMEOUT`. A max frame size of 0 serves an unframed
+stream. `tests/test_socket_daemon_posix.c` covers interruption and
+close-on-exec; `tests/test_framed_rpc.py` covers serving until the client closes,
+unframed and framed.
+
 ## Framed transport
 
 Many Thrift servers in other languages (C++ `TNonblockingServer`, Java
@@ -758,8 +801,9 @@ Every fallible API returns `enum thrift_status`. Instrumented runtime operations
 report failures through the central logger with operation context. Close a connection
 after an unsuccessful protocol operation: the stream may no longer be aligned.
 Read/write timeouts bound individual blocking socket operations, not the entire
-RPC. DNS resolution, connect and accept follow the operating system's blocking
-behavior. A NULL listening hostname binds loopback; use an explicit bind address
+RPC. DNS resolution and connect follow the operating system's blocking behavior;
+accept can additionally end on a listener timeout or a signal (see
+[Daemon operation](#daemon-operation)). A NULL listening hostname binds loopback; use an explicit bind address
 to expose a server beyond localhost.
 
 ## Example and tests

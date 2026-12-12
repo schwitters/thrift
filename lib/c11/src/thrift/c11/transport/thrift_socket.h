@@ -10,6 +10,8 @@
 
 /** @brief Opaque owned blocking socket handle; release with thrift_socket_close().
  * Supports TCP and, on POSIX, Unix-domain streams via thrift_unix_socket.h.
+ * On POSIX every descriptor is created close-on-exec, so it is not inherited by
+ * programs started with exec(); Linux sets the flag atomically at creation.
  * Independent handles are reentrant. Never close/access one handle concurrently.
  * Each Windows handle owns its Winsock initialization reference. */
 struct thrift_socket;
@@ -45,11 +47,17 @@ enum thrift_status thrift_socket_listen(const char *host, uint16_t port,
  * @brief Accept one connection from a blocking listener.
  *
  * The caller retains the listener and closes the returned connection independently.
+ * Accept blocks until a client connects, a listener timeout set with
+ * thrift_socket_timeout() expires (THRIFT_TIMEOUT), or on POSIX a signal handler
+ * installed without SA_RESTART interrupts the wait (THRIFT_INTERRUPTED). In both
+ * cases the listener stays usable: check the application's shutdown flag and
+ * accept again. A Unix listener with a peer policy can also return
+ * THRIFT_PERMISSION_DENIED (see thrift_unix_socket.h).
  * @note Thread safety: synchronize access to shared mutable objects; independent objects may be used concurrently.
  *
  * @param[in,out] listener Live listening socket.
  * @param[out] out Required destination for a separately owned connected socket; cleared to NULL.
- * @return THRIFT_OK, THRIFT_INVALID, THRIFT_NOMEM, or a socket error.
+ * @return THRIFT_OK, THRIFT_INVALID, THRIFT_NOMEM, THRIFT_TIMEOUT, THRIFT_INTERRUPTED, or a socket error.
  */
 enum thrift_status thrift_socket_accept(struct thrift_socket *listener,
                                                struct thrift_socket **out);

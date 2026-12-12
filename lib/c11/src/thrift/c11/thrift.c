@@ -47,6 +47,7 @@ const char *thrift_status_string(enum thrift_status status)
     case THRIFT_INVALID_OWNERSHIP: return "self-ownership or shared destination storage";
     case THRIFT_OUTPUT_NOT_EMPTY: return "allocation output is not empty";
     case THRIFT_PERMISSION_DENIED: return "peer not authorized";
+    case THRIFT_INTERRUPTED: return "interrupted by signal";
     default: return "unknown status";
     }
 }

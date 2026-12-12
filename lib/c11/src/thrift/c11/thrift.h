@@ -50,6 +50,7 @@ enum thrift_status {
     THRIFT_INVALID_OWNERSHIP, /**< Direct self-ownership or shared destination storage was detected. */
     THRIFT_OUTPUT_NOT_EMPTY, /**< Allocation output already contains an object. */
     THRIFT_PERMISSION_DENIED, /**< Peer rejected by an access policy, such as Unix-socket peer credentials. */
+    THRIFT_INTERRUPTED, /**< A blocking wait was interrupted by a signal; state is preserved, retry or shut down. */
     THRIFT_STATUS_COUNT, /**< Status range boundary; not an operation result. */
 };
 

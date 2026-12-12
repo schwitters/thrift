@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Generated RPC endpoints over framed TCP, driven by test_framed_rpc.py.
  *   --server PROTOCOL [SERVICE]       listen on loopback, print "READY <port>"
- *   --client PORT PROTOCOL [SERVICE]  perform REQUEST_COUNT calls, print results */
+ *   --client PORT PROTOCOL [SERVICE]  perform REQUEST_COUNT calls, print results
+ *   --serve-until-eof PROTOCOL raw|framed
+ *       accept one connection with an own accept loop step and serve it with
+ *       thrift_server_serve_connection() until the client closes; print "SERVED" */
 #include "fixture_types.h"
 #include <thrift/c11/processor/thrift_multiplexed_processor.h>
 #include <thrift/c11/protocol/thrift_multiplexed_protocol.h>
@@ -15,6 +18,7 @@
 enum { MODE_ARGUMENT = 1, SERVER_PROTOCOL_ARGUMENT = 2, SERVER_SERVICE_ARGUMENT = 3,
        CLIENT_PORT_ARGUMENT = 2, CLIENT_PROTOCOL_ARGUMENT = 3, CLIENT_SERVICE_ARGUMENT = 4,
        SERVER_MIN_ARGUMENTS = 3, CLIENT_MIN_ARGUMENTS = 4, DECIMAL_BASE = 10,
+       EOF_FRAMING_ARGUMENT = 3, EOF_ARGUMENTS = 4, SERVE_UNTIL_EOF = 0,
        RPC_TIMEOUT_MS = 3000, REQUEST_COUNT = 2, REQUEST_SEQUENCE = 7,
        REQUEST_VALUE = 42, MAX_FRAME_SIZE = 1024 * 1024 };
 static const char loopback[] = "127.0.0.1";
@@ -94,6 +98,44 @@ static enum thrift_status serve(int argc, char **argv)
     return status == THRIFT_OK ? close_status : status;
 }
 
+static enum thrift_status serve_until_eof(char **argv)
+{
+    struct server_context server = {{NULL, inherited}, NULL};
+    struct thrift_socket *listener = NULL, *client = NULL;
+    enum thrift_protocol_kind kind;
+    enum thrift_status status, close_status;
+    size_t max_frame_size;
+    uint16_t port = 0;
+    status = parse_kind(argv[SERVER_PROTOCOL_ARGUMENT], &kind);
+    if (status != THRIFT_OK)
+        return status;
+    if (!strcmp(argv[EOF_FRAMING_ARGUMENT], "framed"))
+        max_frame_size = MAX_FRAME_SIZE;
+    else if (!strcmp(argv[EOF_FRAMING_ARGUMENT], "raw"))
+        max_frame_size = 0;
+    else
+        return THRIFT_INVALID;
+    status = thrift_socket_listen(loopback, 0, &listener);
+    if (status == THRIFT_OK)
+        status = thrift_socket_port(listener, &port);
+    if (status == THRIFT_OK && (printf("READY %u\n", (unsigned)port) < 0 || fflush(stdout) != 0))
+        status = THRIFT_IO;
+    if (status == THRIFT_OK)
+        status = thrift_socket_accept(listener, &client);
+    if (status == THRIFT_OK)
+        status = thrift_server_serve_connection(client, process, &server, SERVE_UNTIL_EOF,
+                                                RPC_TIMEOUT_MS, kind, max_frame_size);
+    close_status = thrift_socket_close(client);
+    if (status == THRIFT_OK)
+        status = close_status;
+    close_status = thrift_socket_close(listener);
+    if (status == THRIFT_OK)
+        status = close_status;
+    if (status == THRIFT_OK && puts("SERVED") == EOF)
+        status = THRIFT_IO;
+    return status;
+}
+
 static enum thrift_status call(int argc, char **argv)
 {
     struct thrift_socket *socket_value = NULL;
@@ -151,6 +193,8 @@ int main(int argc, char **argv)
         status = serve(argc, argv);
     else if (argc >= CLIENT_MIN_ARGUMENTS && !strcmp(argv[MODE_ARGUMENT], "--client"))
         status = call(argc, argv);
+    else if (argc == EOF_ARGUMENTS && !strcmp(argv[MODE_ARGUMENT], "--serve-until-eof"))
+        status = serve_until_eof(argv);
     if (status != THRIFT_OK)
         fprintf(stderr, "framed rpc failed: status %d\n", (int)status);
     return status == THRIFT_OK ? EXIT_SUCCESS : EXIT_FAILURE;

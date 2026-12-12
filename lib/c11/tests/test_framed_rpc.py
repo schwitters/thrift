@@ -17,6 +17,7 @@ LIB_DIRECTORY_PARENT = 2
 REQUEST_VALUE = 42
 REQUEST_SEQUENCE = 7
 REQUEST_COUNT = 2
+UNTIL_EOF_CALLS = 3
 ARGUMENT_FIELD = 1
 SUCCESS_FIELD = 0
 LISTEN_BACKLOG = 1
@@ -171,6 +172,59 @@ def main():
                         reply = b""  # Closing with unread request bytes may reset.
                     if reply:
                         raise RuntimeError("Framed server replied to an unframed request")
+
+        # Serve one connection until the client closes it at a message boundary.
+        for framing in ("raw", "framed"):
+            def encoded_call(sequence):
+                buffer = TMemoryBuffer()
+                protocol = codec(buffer)
+                protocol.writeMessageBegin("inherited", TMessageType.CALL, sequence)
+                write_struct(protocol, "args", "value", ARGUMENT_FIELD, REQUEST_VALUE)
+                protocol.writeMessageEnd()
+                payload = buffer.getvalue()
+                return FRAME_HEADER.pack(len(payload)) + payload if framing == "framed" else payload
+
+            command = [executable, "--serve-until-eof", kind, framing]
+            # Several calls, then a clean close: served successfully.
+            with server(command) as port:
+                handle = TSocket(LOOPBACK, int(port))
+                handle.setTimeout(NETWORK_TIMEOUT_MILLISECONDS)
+                transport = TFramedTransport(handle) if framing == "framed" else handle
+                transport.open()
+                try:
+                    protocol = codec(transport)
+                    for index in range(UNTIL_EOF_CALLS):
+                        sequence = REQUEST_SEQUENCE + index
+                        protocol.writeMessageBegin("inherited", TMessageType.CALL, sequence)
+                        write_struct(protocol, "args", "value", ARGUMENT_FIELD, REQUEST_VALUE + index)
+                        protocol.writeMessageEnd()
+                        transport.flush()
+                        if protocol.readMessageBegin() != ("inherited", TMessageType.REPLY, sequence):
+                            raise RuntimeError("Invalid reply header")
+                        if read_struct(protocol, SUCCESS_FIELD) != REQUEST_VALUE + index:
+                            raise RuntimeError("Invalid result value")
+                        protocol.readMessageEnd()
+                finally:
+                    transport.close()
+            # A client that closes without any request is also a clean end.
+            with server(command) as port:
+                socket.create_connection((LOOPBACK, int(port)), NETWORK_TIMEOUT_SECONDS).close()
+            # Closing inside a request (or inside a frame header) is an error.
+            message = encoded_call(REQUEST_SEQUENCE)
+            truncations = [message[:len(message) // 2]]
+            if framing == "framed":
+                truncations.append(message[:FRAME_HEADER.size // 2])
+            for truncated in truncations:
+                with server(command, expect_success=False) as port:
+                    with socket.create_connection((LOOPBACK, int(port)), NETWORK_TIMEOUT_SECONDS) as raw:
+                        raw.sendall(message + truncated)  # One full request, then a cut one.
+                        raw.shutdown(socket.SHUT_WR)
+                        raw.settimeout(NETWORK_TIMEOUT_SECONDS)
+                        try:
+                            while raw.recv(FRAME_HEADER.size * 64):
+                                pass
+                        except ConnectionResetError:
+                            pass
 
 
 if __name__ == "__main__":

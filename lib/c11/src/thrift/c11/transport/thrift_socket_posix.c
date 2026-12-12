@@ -4,6 +4,7 @@
 #include <thrift/c11/transport/thrift_unix_socket.h>
 #include "../thrift_log_internal.h"
 #include "thrift_peer_credentials_internal.h"
+#include "thrift_socket_cloexec_internal.h"
 #include <errno.h>
 #include <limits.h>
 #include <netdb.h>
@@ -72,7 +73,7 @@ static enum thrift_status unix_socket_open(const char *path, bool listener,
     socket_value = calloc(1, sizeof(*socket_value));
     if (!socket_value)
         return THRIFT_NOMEM;
-    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    fd = thrift_socket_cloexec(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
         saved_error = errno;
         free(socket_value);
@@ -271,7 +272,7 @@ static enum thrift_status socket_open(const char *host, uint16_t port, bool list
         return result == EAI_MEMORY ? THRIFT_NOMEM : THRIFT_IO;
     }
     for (address = addresses; address; address = address->ai_next) {
-        fd = socket(address->ai_family, address->ai_socktype, address->ai_protocol);
+        fd = thrift_socket_cloexec(address->ai_family, address->ai_socktype, address->ai_protocol);
         if (fd < 0) {
             saved_error = errno;
             last_error = socket_error(saved_error);
@@ -350,15 +351,15 @@ static enum thrift_status thrift_socket_accept_impl(struct thrift_socket *listen
     socket_value = calloc(1, sizeof(*socket_value));
     if (!socket_value)
         return THRIFT_NOMEM;
-    for (;;) {
-        fd = accept(listener->handle, NULL, NULL);
-        if (fd >= 0)
-            break;
+    fd = thrift_accept_cloexec(listener->handle);
+    if (fd < 0) {
         saved_error = errno;
-        if (saved_error != EINTR) {
-            free(socket_value);
-            return socket_error(saved_error);
-        }
+        free(socket_value);
+        /* Return to the caller so a daemon's signal handler (installed without
+         * SA_RESTART) can request shutdown; the listener stays usable. */
+        if (saved_error == EINTR)
+            return THRIFT_INTERRUPTED;
+        return socket_error(saved_error);
     }
     socket_value->handle = fd;
     socket_value->unix_domain = listener->unix_domain;
