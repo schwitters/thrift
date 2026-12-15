@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #define _POSIX_C_SOURCE 200809L
 #include <thrift/c11/transport/thrift_socket.h>
+#include <thrift/c11/thrift_alloc.h>
 #include <thrift/c11/transport/thrift_unix_socket.h>
 #include "../thrift_log_internal.h"
 #include "thrift_peer_credentials_internal.h"
@@ -70,13 +71,13 @@ static enum thrift_status unix_socket_open(const char *path, bool listener,
     memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
     memcpy(address.sun_path, path, path_size + 1);
-    socket_value = calloc(1, sizeof(*socket_value));
+    socket_value = thrift_mem_calloc(1, sizeof(*socket_value));
     if (!socket_value)
         return THRIFT_NOMEM;
     fd = thrift_socket_cloexec(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
         saved_error = errno;
-        free(socket_value);
+        thrift_mem_free(socket_value);
         return socket_error(saved_error);
     }
     if (listener) {
@@ -94,7 +95,7 @@ static enum thrift_status unix_socket_open(const char *path, bool listener,
             /* Preserve the opening error; close is attempted exactly once. */
             thrift_log_native("errno", saved_error);
         }
-        free(socket_value);
+        thrift_mem_free(socket_value);
         return status;
     }
     socket_value->handle = fd;
@@ -108,9 +109,9 @@ static void peer_policy_free(struct peer_policy *policy)
 {
     if (!policy)
         return;
-    free(policy->uids);
-    free(policy->gids);
-    free(policy);
+    thrift_mem_free(policy->uids);
+    thrift_mem_free(policy->gids);
+    thrift_mem_free(policy);
 }
 
 static enum thrift_status copy_ids(const uint32_t *source, size_t count, uint32_t **out)
@@ -120,7 +121,7 @@ static enum thrift_status copy_ids(const uint32_t *source, size_t count, uint32_
         return THRIFT_OK;
     if (count > SIZE_MAX / sizeof(*source))
         return THRIFT_LIMIT;
-    *out = malloc(count * sizeof(*source));
+    *out = thrift_mem_alloc(count * sizeof(*source));
     if (!*out)
         return THRIFT_NOMEM;
     memcpy(*out, source, count * sizeof(*source));
@@ -142,7 +143,7 @@ static enum thrift_status thrift_socket_set_peer_policy_impl(struct thrift_socke
     if ((!policy->uids && policy->uid_count) || (!policy->gids && policy->gid_count) ||
         (!policy->uid_count && !policy->gid_count && !policy->authorize))
         return THRIFT_INVALID;
-    copy = calloc(1, sizeof(*copy));
+    copy = thrift_mem_calloc(1, sizeof(*copy));
     if (!copy)
         return THRIFT_NOMEM;
     status = copy_ids(policy->uids, policy->uid_count, &copy->uids);
@@ -251,7 +252,7 @@ static enum thrift_status socket_open(const char *host, uint16_t port, bool list
     *out = NULL;
     if (!listener && (!host || !port))
         return THRIFT_INVALID;
-    socket_value = calloc(1, sizeof(*socket_value));
+    socket_value = thrift_mem_calloc(1, sizeof(*socket_value));
     if (!socket_value)
         return THRIFT_NOMEM;
     memset(&hints, 0, sizeof(hints));
@@ -259,13 +260,13 @@ static enum thrift_status socket_open(const char *host, uint16_t port, bool list
     hints.ai_socktype = SOCK_STREAM;
     result = snprintf(service, sizeof(service), "%u", (unsigned)port);
     if (result < 0 || (size_t)result >= sizeof(service)) {
-        free(socket_value);
+        thrift_mem_free(socket_value);
         return THRIFT_INVALID;
     }
     result = getaddrinfo(host ? host : "127.0.0.1", service, &hints, &addresses);
     saved_error = errno;
     if (result != 0) {
-        free(socket_value);
+        thrift_mem_free(socket_value);
         if (result == EAI_SYSTEM)
             return socket_error(saved_error);
         thrift_log_native("getaddrinfo", result);
@@ -297,14 +298,14 @@ static enum thrift_status socket_open(const char *host, uint16_t port, bool list
         if (close(fd) != 0) {
             saved_error = errno;
             freeaddrinfo(addresses);
-            free(socket_value);
+            thrift_mem_free(socket_value);
             return socket_error(saved_error);
         }
         fd = -1;
     }
     freeaddrinfo(addresses);
     if (fd < 0) {
-        free(socket_value);
+        thrift_mem_free(socket_value);
         return last_error;
     }
     if (failed_attempts)
@@ -348,13 +349,13 @@ static enum thrift_status thrift_socket_accept_impl(struct thrift_socket *listen
     *out = NULL;
     if (!listener || !listener->listener)
         return THRIFT_INVALID;
-    socket_value = calloc(1, sizeof(*socket_value));
+    socket_value = thrift_mem_calloc(1, sizeof(*socket_value));
     if (!socket_value)
         return THRIFT_NOMEM;
     fd = thrift_accept_cloexec(listener->handle);
     if (fd < 0) {
         saved_error = errno;
-        free(socket_value);
+        thrift_mem_free(socket_value);
         /* Return to the caller so a daemon's signal handler (installed without
          * SA_RESTART) can request shutdown; the listener stays usable. */
         if (saved_error == EINTR)
@@ -371,7 +372,7 @@ static enum thrift_status thrift_socket_accept_impl(struct thrift_socket *listen
                 /* Preserve the admission result; close is attempted exactly once. */
                 thrift_log_native("errno", saved_error);
             }
-            free(socket_value);
+            thrift_mem_free(socket_value);
             return status;
         }
     }
@@ -506,7 +507,7 @@ static enum thrift_status thrift_socket_close_impl(struct thrift_socket *socket_
         status = socket_error(saved_error);
     }
     peer_policy_free(socket_value->policy);
-    free(socket_value);
+    thrift_mem_free(socket_value);
     return status;
 }
 

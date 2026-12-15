@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "thrift_protocol_internal.h"
+#include <thrift/c11/thrift_alloc.h>
 #include <float.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -157,7 +158,7 @@ static enum thrift_status record_io(struct thrift_protocol *p,
                 }
             }
         }
-        free(seen);
+        thrift_mem_free(seen);
         return status;
     }
     /* Check exclusive records before emitting any of their fields. */
@@ -361,7 +362,7 @@ enum thrift_status thrift_record_read(struct thrift_protocol *p,
     } else {
         thrift_record_clear(record, temporary);
     }
-    free(temporary);
+    thrift_mem_free(temporary);
     return status;
 }
 
@@ -465,7 +466,7 @@ enum thrift_status thrift_message_write(struct thrift_protocol *p, const char *n
     if (status == THRIFT_OK)
         status = p->ops->message(p, &bytes, &kind, &sequence, false);
     if (owned)
-        free(bytes.data);
+        thrift_mem_free(bytes.data);
     return status;
 }
 

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <thrift/c11/transport/thrift_socket.h>
+#include <thrift/c11/thrift_alloc.h>
 #include "../thrift_log_internal.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -57,7 +58,7 @@ static enum thrift_status socket_open(const char *host, uint16_t port, bool list
         return THRIFT_INVALID;
     if (winsock_start() != THRIFT_OK)
         return THRIFT_IO;
-    socket_value = calloc(1, sizeof(*socket_value));
+    socket_value = thrift_mem_calloc(1, sizeof(*socket_value));
     if (!socket_value)
         return winsock_release(THRIFT_NOMEM);
     memset(&hints, 0, sizeof(hints));
@@ -65,12 +66,12 @@ static enum thrift_status socket_open(const char *host, uint16_t port, bool list
     hints.ai_socktype = SOCK_STREAM;
     result = snprintf(service, sizeof(service), "%u", (unsigned)port);
     if (result < 0 || (size_t)result >= sizeof(service)) {
-        free(socket_value);
+        thrift_mem_free(socket_value);
         return winsock_release(THRIFT_INVALID);
     }
     result = getaddrinfo(host ? host : "127.0.0.1", service, &hints, &addresses);
     if (result != 0) {
-        free(socket_value);
+        thrift_mem_free(socket_value);
         return winsock_release(socket_error(result));
     }
     for (address = addresses; address; address = address->ai_next) {
@@ -101,14 +102,14 @@ static enum thrift_status socket_open(const char *host, uint16_t port, bool list
         if (closesocket(fd) != 0) {
             saved_error = WSAGetLastError();
             freeaddrinfo(addresses);
-            free(socket_value);
+            thrift_mem_free(socket_value);
             return winsock_release(socket_error(saved_error));
         }
         fd = INVALID_SOCKET;
     }
     freeaddrinfo(addresses);
     if (fd == INVALID_SOCKET) {
-        free(socket_value);
+        thrift_mem_free(socket_value);
         return winsock_release(last_error);
     }
     if (failed_attempts)
@@ -155,7 +156,7 @@ static enum thrift_status thrift_socket_accept_impl(struct thrift_socket *listen
         return THRIFT_INVALID;
     if (winsock_start() != THRIFT_OK)
         return THRIFT_IO;
-    socket_value = calloc(1, sizeof(*socket_value));
+    socket_value = thrift_mem_calloc(1, sizeof(*socket_value));
     if (!socket_value)
         return winsock_release(THRIFT_NOMEM);
     for (;;) {
@@ -164,7 +165,7 @@ static enum thrift_status thrift_socket_accept_impl(struct thrift_socket *listen
             break;
         saved_error = WSAGetLastError();
         if (saved_error != WSAEINTR) {
-            free(socket_value);
+            thrift_mem_free(socket_value);
             return winsock_release(socket_error(saved_error));
         }
     }
@@ -296,7 +297,7 @@ static enum thrift_status thrift_socket_close_impl(struct thrift_socket *socket_
         int saved_error = WSAGetLastError();
         status = socket_error(saved_error);
     }
-    free(socket_value);
+    thrift_mem_free(socket_value);
     return winsock_release(status);
 }
 

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <thrift/c11/transport/thrift_framed_transport.h>
+#include <thrift/c11/thrift_alloc.h>
 #include "../thrift_log_internal.h"
 #include "thrift_buffer_internal.h"
 #include <stdlib.h>
@@ -52,7 +53,7 @@ static enum thrift_status frame_read_impl(struct thrift_framed *framed)
     if (!length)
         return THRIFT_OK;
     if (length > framed->input.capacity) {
-        uint8_t *next = realloc(framed->input.data, length);
+        uint8_t *next = thrift_mem_realloc(framed->input.data, length);
         if (!next)
             return THRIFT_NOMEM;
         framed->input.data = next;
@@ -165,7 +166,7 @@ static enum thrift_status thrift_framed_create_impl(struct thrift_transport unde
     if (!underlying.read || !underlying.write || !max_frame_size ||
         max_frame_size > THRIFT_FRAMED_MAX_FRAME_SIZE)
         return THRIFT_INVALID;
-    framed = calloc(1, sizeof(*framed));
+    framed = thrift_mem_calloc(1, sizeof(*framed));
     if (!framed)
         return THRIFT_NOMEM;
     framed->underlying = underlying;
@@ -201,7 +202,7 @@ void thrift_framed_destroy(struct thrift_framed *framed)
     if (framed) {
         thrift_buffer_clear(&framed->input);
         thrift_buffer_clear(&framed->output);
-        free(framed);
+        thrift_mem_free(framed);
     }
     thrift_log_end(scope, THRIFT_OK);
 }

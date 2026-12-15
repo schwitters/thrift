@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <thrift/c11/processor/thrift_multiplexed_processor.h>
+#include <thrift/c11/thrift_alloc.h>
 #include "../thrift_log_internal.h"
 #include "thrift_processor_internal.h"
 #include <stdlib.h>
@@ -73,7 +74,7 @@ static enum thrift_status thrift_multiplexed_process_impl(struct thrift_protocol
         status = thrift_dispatch(p, service->methods, service->method_count, service->handler,
                               &method_name, kind, sequence);
 cleanup:
-    free(name.data);
+    thrift_mem_free(name.data);
     return status;
 }
 

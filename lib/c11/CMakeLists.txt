@@ -31,9 +31,11 @@ option(THRIFT_C11_VERIFY "Build fuzzing, allocation-failure injection and CBMC m
 option(THRIFT_C11_RUST_INTEROP "Build the Rust client / C11 Unix-socket daemon interoperability test (needs cargo)" OFF)
 option(THRIFT_C11_SANITIZERS "Enable address and undefined behavior sanitizers" OFF)
 option(THRIFT_C11_WERROR "Treat C11 warnings as errors" OFF)
+option(THRIFT_C11_NO_LIBC_ALLOC "Disable fallback libc malloc/calloc/realloc/free in thrift_alloc.c" OFF)
 set(THRIFT_C11_COMPILER "" CACHE FILEPATH "Host Thrift compiler with the c11 generator")
 set(THRIFT_C11_CPP_WEBSOCKET_PEER "" CACHE FILEPATH "Optional prebuilt C++ test_cpp_websocket_peer for wire interoperability tests")
 add_library(thrift_c11 STATIC src/thrift/c11/thrift.c
+    src/thrift/c11/thrift_alloc.c
     src/thrift/c11/thrift_log.c
     src/thrift/c11/protocol/thrift_protocol.c
     src/thrift/c11/protocol/thrift_binary_protocol.c
@@ -52,6 +54,9 @@ set_target_properties(thrift_c11 PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED YE
 target_include_directories(thrift_c11 PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+if(THRIFT_C11_NO_LIBC_ALLOC)
+    target_compile_definitions(thrift_c11 PRIVATE THRIFT_C11_NO_LIBC_ALLOC=1)
+endif()
 if(WIN32)
     target_sources(thrift_c11 PRIVATE src/thrift/c11/transport/thrift_socket_windows.c
         src/thrift/c11/thrift_log_windows.c)

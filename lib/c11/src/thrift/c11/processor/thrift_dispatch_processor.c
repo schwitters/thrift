@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <thrift/c11/processor/thrift_processor.h>
+#include <thrift/c11/thrift_alloc.h>
 #include "../thrift_log_internal.h"
 #include "thrift_processor_internal.h"
 #include <stdlib.h>
@@ -69,7 +70,7 @@ static enum thrift_status thrift_client_call_impl(struct thrift_protocol *p,
             status = result_valid(method, result);
     }
 cleanup:
-    free(name.data);
+    thrift_mem_free(name.data);
     return status;
 }
 
@@ -175,8 +176,8 @@ cleanup:
         thrift_record_clear(method->args, args);
         thrift_record_clear(method->result, result);
     }
-    free(args);
-    free(result);
+    thrift_mem_free(args);
+    thrift_mem_free(result);
     return status;
 }
 
@@ -195,7 +196,7 @@ static enum thrift_status thrift_process_impl(struct thrift_protocol *p,
     status = thrift_message_read(p, &name, &kind, &sequence);
     if (status == THRIFT_OK)
         status = thrift_dispatch(p, methods, count, handler, &name, kind, sequence);
-    free(name.data);
+    thrift_mem_free(name.data);
     return status;
 }
 

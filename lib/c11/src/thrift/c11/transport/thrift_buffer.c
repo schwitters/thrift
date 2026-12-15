@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "thrift_buffer_internal.h"
+#include <thrift/c11/thrift_alloc.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -21,7 +22,7 @@ enum thrift_status thrift_buffer_append(struct thrift_buffer *buffer,
             capacity *= 2;
         if (capacity < needed || capacity > buffer->limit)
             capacity = needed;
-        next = realloc(buffer->data, capacity);
+        next = thrift_mem_realloc(buffer->data, capacity);
         if (!next)
             return THRIFT_NOMEM;
         buffer->data = next;
@@ -50,6 +51,6 @@ void thrift_buffer_clear(struct thrift_buffer *buffer)
 {
     if (!buffer)
         return;
-    free(buffer->data);
+    thrift_mem_free(buffer->data);
     memset(buffer, 0, sizeof(*buffer));
 }

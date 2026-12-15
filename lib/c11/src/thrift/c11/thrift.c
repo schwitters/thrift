@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include <thrift/c11/thrift.h>
+#include <thrift/c11/thrift_alloc.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,7 +67,7 @@ enum thrift_status thrift_alloc(size_t count, size_t size, size_t *budget, void 
     if (budget && bytes > *budget)
         return THRIFT_LIMIT;
     if (bytes) {
-        *out = calloc(count, size);
+        *out = thrift_mem_calloc(count, size);
         if (!*out)
             return THRIFT_NOMEM;
     }
@@ -92,7 +93,7 @@ enum thrift_status thrift_bytes_set_limited(struct thrift_bytes *value,
         copy = allocation;
         memcpy(copy, data, size);
     }
-    free(value->data);
+    thrift_mem_free(value->data);
     value->data = copy;
     value->size = size;
     return THRIFT_OK;
@@ -138,7 +139,7 @@ static enum thrift_status thrift_list_grow(struct thrift_list *list, size_t capa
         memcpy(storage, list->data, list->size * element_size);
     if (element)
         memcpy((uint8_t *)storage + list->size * element_size, element, element_size);
-    free(list->data);
+    thrift_mem_free(list->data);
     list->data = storage;
     list->capacity = capacity;
     if (element)
@@ -221,7 +222,7 @@ static enum thrift_status thrift_map_grow(struct thrift_map *map, size_t capacit
         return status;
     status = thrift_alloc(capacity, value_size, budget, &values);
     if (status != THRIFT_OK) {
-        free(keys);
+        thrift_mem_free(keys);
         /* The keys allocation already succeeded and charged budget; refund it
          * so a failed grow leaves the budget untouched, matching thrift_list's
          * single-allocation contract (there is nothing to refund because a
@@ -238,8 +239,8 @@ static enum thrift_status thrift_map_grow(struct thrift_map *map, size_t capacit
         memcpy((uint8_t *)keys + map->size * key_size, key, key_size);
         memcpy((uint8_t *)values + map->size * value_size, value, value_size);
     }
-    free(map->keys);
-    free(map->values);
+    thrift_mem_free(map->keys);
+    thrift_mem_free(map->values);
     map->keys = keys;
     map->values = values;
     map->capacity = capacity;
@@ -329,13 +330,13 @@ void thrift_value_clear(const struct thrift_type *type, void *value)
         return;
     switch (type->wire) {
     case THRIFT_STRING:
-        free(((struct thrift_bytes *)value)->data);
+        thrift_mem_free(((struct thrift_bytes *)value)->data);
         break;
     case THRIFT_STRUCT: {
         void *object;
         memcpy(&object, value, sizeof(object));
         thrift_record_clear(type->record, object);
-        free(object);
+        thrift_mem_free(object);
         break;
     }
     case THRIFT_LIST:
@@ -344,7 +345,7 @@ void thrift_value_clear(const struct thrift_type *type, void *value)
         if (list->data)
             for (i = 0; i < list->size; ++i)
                 thrift_value_clear(type->element, (uint8_t *)list->data + i * type->element->size);
-        free(list->data);
+        thrift_mem_free(list->data);
         break;
     }
     case THRIFT_MAP: {
@@ -355,8 +356,8 @@ void thrift_value_clear(const struct thrift_type *type, void *value)
             if (map->values)
                 thrift_value_clear(type->element, (uint8_t *)map->values + i * type->element->size);
         }
-        free(map->keys);
-        free(map->values);
+        thrift_mem_free(map->keys);
+        thrift_mem_free(map->values);
         break;
     }
     default: break;
